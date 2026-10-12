@@ -1,0 +1,45 @@
+{
+  "name": "@clicklore/vue",
+  "version": "0.1.0",
+  "description": "Vue 3 plugin for Clicklore.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@clicklore/browser": "workspace:*"
+  },
+  "peerDependencies": {
+    "vue": ">=3.3",
+    "vue-router": ">=4"
+  },
+  "peerDependenciesMeta": {
+    "vue-router": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "happy-dom": "20.14.6",
+    "tsdown": "0.23.0",
+    "vitest": "5.0.3",
+    "vue": "3.5.43",
+    "vue-router": "5.4.0"
+  }
+}

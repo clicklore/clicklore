@@ -1,0 +1,50 @@
+{
+  "name": "@clicklore/annotate",
+  "version": "0.1.0",
+  "description": "Build-time annotation of JSX/Vue elements with component and source location for Clicklore.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "import": "./dist/vite.js"
+    },
+    "./webpack": {
+      "types": "./dist/webpack.d.ts",
+      "import": "./dist/webpack.js"
+    },
+    "./next": {
+      "types": "./dist/next.d.ts",
+      "import": "./dist/next.js"
+    },
+    "./loader": {
+      "default": "./dist/loader.cjs"
+    },
+    "./vue": {
+      "types": "./dist/vue.d.ts",
+      "import": "./dist/vue.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "magic-string": "1.4.3",
+    "oxc-parser": "0.153.0",
+    "unplugin": "3.4.0"
+  },
+  "devDependencies": {
+    "@clicklore/protocol": "workspace:*",
+    "@vue/compiler-sfc": "3.5.43",
+    "tsdown": "0.23.0",
+    "vitest": "5.0.3"
+  }
+}

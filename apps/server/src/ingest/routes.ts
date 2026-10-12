@@ -1,0 +1,156 @@
+import { INGEST_PATH, LIMITS, LIVE_HEADER } from '@clicklore/protocol';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import {
+  BackpressureError,
+  InsertRejectedError,
+  StorageUnavailableError,
+} from '../clickhouse/writer';
+import { HttpError } from '../http/errors';
+import { TokenBuckets } from '../lib/token-bucket';
+import { BatchError } from './normalize';
+import { isValidKeyFormat, type ProjectKeyCache } from './project-keys';
+import { decodeBody, type IngestService } from './service';
+import { countryFromHeader, parseUserAgent } from './ua';
+
+export interface IngestLimiters {
+  /** events per project (charged by event count after parsing) */
+  projectEvents: TokenBuckets;
+  /** requests per client IP, across projects */
+  ipRequests: TokenBuckets;
+  /** unknown/malformed key lookups per client IP (protects Postgres from key guessing) */
+  ipInvalidKeys: TokenBuckets;
+}
+
+export interface IngestDeps {
+  keys: ProjectKeyCache;
+  service: IngestService;
+  limiters?: Partial<IngestLimiters>;
+  /** Whether anyone is watching the project live (tells the SDK to flush faster). */
+  isWatched?: (projectId: number) => boolean;
+}
+
+interface IngestQuery {
+  k?: unknown;
+  z?: unknown;
+}
+
+export function defaultIngestLimiters(): IngestLimiters {
+  return {
+    projectEvents: new TokenBuckets(100_000, 20_000),
+    ipRequests: new TokenBuckets(600, 60),
+    ipInvalidKeys: new TokenBuckets(20, 0.2),
+  };
+}
+
+/**
+ * `POST /v1/b` — must be registered in its own encapsulated context: it replaces the content-type
+ * parsers so any body (text/plain beacons, JSON, gzip bytes) arrives as a raw Buffer.
+ */
+export async function ingestRoutes(app: FastifyInstance, deps: IngestDeps): Promise<void> {
+  const limits = { ...defaultIngestLimiters(), ...deps.limiters };
+
+  app.removeAllContentTypeParsers();
+  app.addContentTypeParser(
+    '*',
+    { parseAs: 'buffer', bodyLimit: LIMITS.maxBodyBytes },
+    (_req, body, done) => done(null, body),
+  );
+
+  app.options(INGEST_PATH, (request, reply) => {
+    cors(request, reply);
+    reply
+      .header('access-control-allow-methods', 'POST, OPTIONS')
+      .header('access-control-allow-headers', 'content-type')
+      .header('access-control-max-age', '86400')
+      .status(204)
+      .send();
+  });
+
+  app.post<{ Querystring: IngestQuery }>(
+    INGEST_PATH,
+    { bodyLimit: LIMITS.maxBodyBytes },
+    async (request, reply) => {
+      cors(request, reply);
+      const ip = request.ip;
+      if (!limits.ipRequests.take(ip))
+        throw rateLimited(reply, 'Too many requests from this client');
+
+      const key = request.query.k;
+      if (!isValidKeyFormat(key)) {
+        limits.ipInvalidKeys.take(ip);
+        throw new HttpError(401, 'invalid_key', 'Missing or malformed project key');
+      }
+      if (!deps.keys.isCached(key) && !limits.ipInvalidKeys.canTake(ip)) {
+        throw rateLimited(reply, 'Too many unknown project keys from this client', 30);
+      }
+      const project = await deps.keys.resolve(key);
+      if (!project) {
+        limits.ipInvalidKeys.take(ip);
+        throw new HttpError(401, 'invalid_key', 'Unknown project key');
+      }
+      if (!project.allowOrigin(request.headers.origin)) {
+        throw new HttpError(403, 'origin_not_allowed', 'Origin is not allowed for this project');
+      }
+      if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
+        throw new HttpError(400, 'empty_body', 'Request body is empty');
+      }
+
+      const ua = parseUserAgent(request.headers['user-agent']);
+      try {
+        const batch = deps.service.prepare(
+          await decodeBody(request.body, request.query.z === '1'),
+          {
+            projectId: project.id,
+            browser: ua.browser,
+            os: ua.os,
+            device: ua.device,
+            country: countryFromHeader(request.headers['cf-ipcountry']),
+            now: Date.now(),
+          },
+        );
+        if (!limits.projectEvents.take(`p:${project.id}`, batch.events.length + 1)) {
+          throw rateLimited(reply, 'Event rate limit exceeded for this project');
+        }
+        await deps.service.store(batch);
+      } catch (error) {
+        throw toHttpError(error, request, reply);
+      }
+      if (deps.isWatched?.(project.id)) reply.header(LIVE_HEADER, '1');
+      return reply.status(204).send();
+    },
+  );
+}
+
+function toHttpError(error: unknown, request: FastifyRequest, reply: FastifyReply): unknown {
+  if (error instanceof BatchError) return new HttpError(400, 'invalid_batch', error.message);
+  if (error instanceof InsertRejectedError) {
+    request.log.warn({ err: error.cause }, 'ingest rows rejected by ClickHouse');
+    return new HttpError(400, 'rejected_batch', 'The batch contains data that cannot be stored');
+  }
+  if (error instanceof BackpressureError) {
+    reply.header('retry-after', '5');
+    return new HttpError(503, 'overloaded', 'Ingest is overloaded, retry shortly');
+  }
+  if (error instanceof StorageUnavailableError) {
+    request.log.error({ err: error.cause }, 'ingest storage failure');
+    reply.header('retry-after', '5');
+    return new HttpError(503, 'storage_unavailable', 'Temporarily unable to store events');
+  }
+  return error;
+}
+
+function rateLimited(reply: FastifyReply, message: string, retryAfterSeconds = 1): HttpError {
+  reply.header('retry-after', String(retryAfterSeconds));
+  return new HttpError(429, 'rate_limited', message);
+}
+
+/** Ingest responses carry no credentials, so reflecting the origin is safe. */
+function cors(request: FastifyRequest, reply: FastifyReply): void {
+  const origin = request.headers.origin;
+  if (origin) {
+    reply
+      .header('access-control-allow-origin', origin)
+      .header('access-control-expose-headers', LIVE_HEADER)
+      .header('vary', 'Origin');
+  }
+}

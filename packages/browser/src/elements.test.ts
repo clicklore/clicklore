@@ -1,0 +1,152 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  describe as describeEl,
+  interactiveSelector,
+  kindOf,
+  resolveTarget,
+  stableSelector,
+} from './elements';
+
+const opts = { route: '/settings', trackAttr: 'data-track', maskAllText: false };
+const selector = interactiveSelector('data-track');
+
+function html(markup: string): HTMLElement {
+  document.body.innerHTML = markup;
+  return document.body;
+}
+
+function q(sel: string): Element {
+  const el = document.querySelector(sel);
+  if (!el) throw new Error(`missing ${sel}`);
+  return el;
+}
+
+function pathOf(el: Element): EventTarget[] {
+  const path: EventTarget[] = [];
+  for (let cur: Node | null = el; cur; cur = cur.parentNode) path.push(cur);
+  return path;
+}
+
+beforeEach(() => {
+  document.body.innerHTML = '';
+});
+
+describe('kindOf', () => {
+  it('maps tags, input types and roles', () => {
+    html(`
+      <a id="a" href="/x"></a><button id="b"></button><input id="t"><input id="c" type="checkbox">
+      <input id="s" type="submit"><div id="r" role="tab"></div><select id="sel"></select>
+      <div id="m" role="menuitemradio"></div><summary id="sum"></summary>`);
+    expect(kindOf(q('#a'))).toBe('link');
+    expect(kindOf(q('#b'))).toBe('button');
+    expect(kindOf(q('#t'))).toBe('input');
+    expect(kindOf(q('#c'))).toBe('checkbox');
+    expect(kindOf(q('#s'))).toBe('button');
+    expect(kindOf(q('#r'))).toBe('tab');
+    expect(kindOf(q('#sel'))).toBe('select');
+    expect(kindOf(q('#m'))).toBe('menuitem');
+    expect(kindOf(q('#sum'))).toBe('button');
+  });
+});
+
+describe('describe', () => {
+  it('labels buttons by text and fields by their label, never by value', () => {
+    html(`
+      <button id="save">  Save
+        changes </button>
+      <label for="email">Work email</label><input id="email" value="jane@acme.io">
+      <input id="ph" placeholder="Search projects" value="secret">
+      <button id="icon"><svg aria-label="Close dialog"></svg></button>
+      <button id="aria" aria-label="Delete project">🗑</button>`);
+    expect(describeEl(q('#save'), opts).def.l).toBe('Save changes');
+    expect(describeEl(q('#email'), opts).def.l).toBe('Work email');
+    expect(describeEl(q('#ph'), opts).def.l).toBe('Search projects');
+    expect(describeEl(q('#icon'), opts).def.l).toBe('Close dialog');
+    expect(describeEl(q('#aria'), opts).def.l).toBe('Delete project');
+  });
+
+  it('does not capture long content as a label', () => {
+    html(`<div id="card" data-cl="*Card src/Card.tsx:3">${'lorem ipsum '.repeat(40)}</div>`);
+    expect(describeEl(q('#card'), opts).def.l).toBeUndefined();
+  });
+
+  it('honours masking', () => {
+    html(`<div data-cl-mask><button id="b">Pay jane</button></div><button id="c">Visible</button>`);
+    expect(describeEl(q('#b'), opts).def.l).toBeUndefined();
+    expect(describeEl(q('#c'), { ...opts, maskAllText: true }).def.l).toBeUndefined();
+  });
+
+  it('uses annotation and track identities independent of label and route', () => {
+    html(`
+      <button id="a1" data-cl="*Row src/Row.tsx:9">Open Alpha</button>
+      <button id="a2" data-cl="*Row src/Row.tsx:9">Open Beta</button>
+      <button id="t" data-track="export-csv">Export</button>`);
+    const a1 = describeEl(q('#a1'), opts).def;
+    const a2 = describeEl(q('#a2'), { ...opts, route: '/other' }).def;
+    expect(a1.id).toBe(a2.id);
+    expect(a1).toMatchObject({ k: 'button', c: 'Row', s: 'src/Row.tsx:9' });
+    expect(a1.sel).toBeUndefined();
+    const t = describeEl(q('#t'), opts).def;
+    expect(t.tr).toBe('export-csv');
+  });
+
+  it('falls back to route + label + stable selector', () => {
+    html(`<form id="login"><button name="go">Sign in</button></form>`);
+    const def = describeEl(q('button'), opts).def;
+    expect(def.sel).toBe('form#login>button[name="go"]');
+    expect(describeEl(q('button'), { ...opts, route: '/x' }).def.id).not.toBe(def.id);
+  });
+
+  it('keeps one identity for app chrome across routes', () => {
+    html(
+      `<header><button id="menu">Account</button></header><main><button id="m">Save</button></main>`,
+    );
+    expect(describeEl(q('#menu'), opts).def.id).toBe(
+      describeEl(q('#menu'), { ...opts, route: '/other' }).def.id,
+    );
+    expect(describeEl(q('#m'), opts).def.id).not.toBe(
+      describeEl(q('#m'), { ...opts, route: '/other' }).def.id,
+    );
+  });
+
+  it('records link targets as route templates', () => {
+    html(
+      `<a id="l" href="/projects/123?tab=1">Project</a><a id="e" href="https://docs.example.com/guide">Docs</a>`,
+    );
+    expect(describeEl(q('#l'), opts).def.h).toBe('/projects/:id');
+    expect(describeEl(q('#e'), opts).def.h).toBe('docs.example.com/guide');
+  });
+});
+
+describe('stableSelector', () => {
+  it('skips generated ids', () => {
+    html(`<div id=":r1:"><div id="radix-:r3:"><button data-testid="buy">Buy</button></div></div>`);
+    expect(stableSelector(q('button'))).toBe('button[data-testid="buy"]');
+    html(`<section id="pricing"><div><button>Buy</button></div></section>`);
+    expect(stableSelector(q('button'))).toBe('section#pricing>div>button');
+  });
+});
+
+describe('resolveTarget', () => {
+  it('climbs to the nearest interactive ancestor', () => {
+    html(`<button id="b"><span><svg id="icon"></svg></span></button>`);
+    expect(resolveTarget(pathOf(q('#icon')), selector)).toBe(q('#b'));
+  });
+
+  it('treats annotated elements with handlers as interactive', () => {
+    html(`<div id="card" data-cl="*Card src/Card.tsx:3"><p id="p">text</p></div>`);
+    expect(resolveTarget(pathOf(q('#p')), selector)).toBe(q('#card'));
+  });
+
+  it('treats cursor:pointer elements as buttons and names them by their text', () => {
+    html(`<span id="fake" style="cursor: pointer">Watch demo</span>`);
+    const target = resolveTarget(pathOf(q('#fake')), selector)!;
+    expect(target).toBe(q('#fake'));
+    expect(describeEl(target, opts).def).toMatchObject({ k: 'button', l: 'Watch demo' });
+  });
+
+  it('returns null for plain content', () => {
+    html(`<main><p id="p">text</p></main>`);
+    expect(resolveTarget(pathOf(q('#p')), selector)).toBeNull();
+  });
+});

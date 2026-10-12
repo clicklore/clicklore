@@ -1,0 +1,21 @@
+node_modules/
+dist/
+.next/
+.turbo/
+coverage/
+test-results/
+playwright-report/
+*.log
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# secrets
+*.key
+*-key.txt
+*.key.txt
+
+# local design-review captures
+apps/web/screenshots/

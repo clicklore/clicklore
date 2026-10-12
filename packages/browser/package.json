@@ -1,0 +1,35 @@
+{
+  "name": "@clicklore/browser",
+  "version": "0.1.0",
+  "description": "Clicklore browser SDK: framework-agnostic capture of clicks, feature usage and friction.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./clicklore.js": "./dist/clicklore.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "dev": "tsdown --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "size": "node scripts/size.mjs"
+  },
+  "devDependencies": {
+    "@clicklore/protocol": "workspace:*",
+    "happy-dom": "20.14.6",
+    "tsdown": "0.23.0",
+    "vitest": "5.0.3"
+  }
+}

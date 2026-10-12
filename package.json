@@ -1,0 +1,27 @@
+{
+  "name": "clicklore",
+  "private": true,
+  "packageManager": "pnpm@10.29.3",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "turbo run dev --parallel --filter=@clicklore/server --filter=@clicklore/web --filter=@clicklore/playground",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:e2e": "pnpm --filter @clicklore/e2e test",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "infra:up": "node scripts/infra.mjs up",
+    "infra:down": "node scripts/infra.mjs down",
+    "infra:status": "node scripts/infra.mjs status",
+    "infra:reset": "node scripts/infra.mjs reset"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@types/node": "^24.10.0",
+    "turbo": "2.11.7",
+    "typescript": "6.0.3"
+  }
+}

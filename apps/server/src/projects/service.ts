@@ -1,0 +1,95 @@
+import type { Project, Role } from '@clicklore/protocol/api';
+import { and, asc, eq, inArray } from 'drizzle-orm';
+import { newProjectKey } from '../auth/tokens';
+import type { Db } from '../db/client';
+import { memberships, type ProjectRow, projects } from '../db/schema';
+
+export interface ProjectAccess {
+  project: Project;
+  role: Role;
+}
+
+const ROLE_RANK: Record<Role, number> = { member: 0, admin: 1, owner: 2 };
+
+export function hasRole(role: Role, minimum: Role): boolean {
+  return ROLE_RANK[role] >= ROLE_RANK[minimum];
+}
+
+export class ProjectService {
+  constructor(private readonly db: Db) {}
+
+  /** The caller's role on the project, or null when they are not a member of its workspace. */
+  async access(userId: string, projectId: number): Promise<ProjectAccess | null> {
+    const [row] = await this.db
+      .select({ project: projects, role: memberships.role })
+      .from(projects)
+      .innerJoin(
+        memberships,
+        and(eq(memberships.workspaceId, projects.workspaceId), eq(memberships.userId, userId)),
+      )
+      .where(eq(projects.id, projectId));
+    return row ? { project: toProject(row.project), role: row.role } : null;
+  }
+
+  async listForUser(userId: string): Promise<Project[]> {
+    const rows = await this.db
+      .select({ project: projects })
+      .from(projects)
+      .innerJoin(
+        memberships,
+        and(eq(memberships.workspaceId, projects.workspaceId), eq(memberships.userId, userId)),
+      )
+      .orderBy(asc(projects.createdAt), asc(projects.id));
+    return rows.map((r) => toProject(r.project));
+  }
+
+  /** Workspaces where the user may create projects (owner/admin), oldest first. */
+  async manageableWorkspaceIds(userId: string): Promise<string[]> {
+    const rows = await this.db
+      .select({ id: memberships.workspaceId })
+      .from(memberships)
+      .where(and(eq(memberships.userId, userId), inArray(memberships.role, ['owner', 'admin'])))
+      .orderBy(asc(memberships.createdAt));
+    return rows.map((r) => r.id);
+  }
+
+  async create(workspaceId: string, name: string): Promise<Project> {
+    const [row] = await this.db
+      .insert(projects)
+      .values({ workspaceId, name, key: newProjectKey() })
+      .returning();
+    return toProject(row!);
+  }
+
+  async update(
+    projectId: number,
+    patch: { name?: string; allowedOrigins?: string[] },
+  ): Promise<Project> {
+    const [row] = await this.db
+      .update(projects)
+      .set(patch)
+      .where(eq(projects.id, projectId))
+      .returning();
+    return toProject(row!);
+  }
+
+  async rotateKey(projectId: number): Promise<Project> {
+    const [row] = await this.db
+      .update(projects)
+      .set({ key: newProjectKey() })
+      .where(eq(projects.id, projectId))
+      .returning();
+    return toProject(row!);
+  }
+}
+
+function toProject(row: ProjectRow): Project {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    name: row.name,
+    key: row.key,
+    allowedOrigins: row.allowedOrigins,
+    createdAt: row.createdAt.toISOString(),
+  };
+}

@@ -1,0 +1,48 @@
+# Clicklore
+
+**See what users actually do in your app.** Clicklore records which buttons, links and fields people
+use, which features nobody touches, who your users are, and where they struggle — rage clicks, dead
+clicks, errors after a click, failed requests, slow responses and form errors — with one drop-in SDK.
+
+- **Framework-agnostic capture**: React, Next.js, Vue, Angular or a plain `<script>` tag.
+- **Code-aware**: an optional build plugin tags elements with their component and source line, so
+  "Save preferences" becomes `SettingsPage · src/pages/Settings.tsx:40`.
+- **Usage, not just clicks**: impressions tell "nobody uses it" apart from "nobody sees it".
+- **Private by default**: never records input values, redacts emails/numbers/tokens, never stores IPs.
+- **Cheap to run**: compact events, client-side signal detection, ClickHouse rollups.
+
+## Quick start (local)
+
+```bash
+pnpm install
+pnpm infra:up                                        # ClickHouse + Postgres in Docker
+pnpm build
+pnpm --filter @clicklore/server seed -- --events     # demo account + sample data
+pnpm dev                                             # API :7001 · dashboard :7002 · playground :7003
+```
+
+Open http://localhost:7002 and sign in with `demo@clicklore.dev` / `clicklore-demo`.
+
+## Add it to an app
+
+Script tag (any site):
+
+```html
+<script src="http://localhost:7001/sdk/clicklore.js" data-key="cl_…" defer></script>
+```
+
+React / Next.js:
+
+```tsx
+import { Clicklore } from '@clicklore/react/next'; // or ClickloreProvider from '@clicklore/react'
+
+<Clicklore projectKey="cl_…" host="http://localhost:7001" user={user && { id: user.id, traits: { email: user.email } }}>
+  {children}
+</Clicklore>
+```
+
+Component/source annotation: `withClicklore(nextConfig)` from `@clicklore/annotate/next`, or the
+`clickloreAnnotate()` Vite plugin from `@clicklore/annotate/vite`. Vue: `app.use(ClicklorePlugin, { projectKey, host, router })`.
+Angular: `provideClicklore({ projectKey, host })`.
+
+See [docs/architecture.md](docs/architecture.md) for how capture, transport and storage work.
