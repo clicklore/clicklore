@@ -54,10 +54,14 @@ export class AiUsage {
     return { tokens: Number(row?.tokens ?? 0), costUsd: Number(row?.cost ?? 0) };
   }
 
+  async withinBudget(projectId: number): Promise<boolean> {
+    const { tokens } = await this.today(projectId);
+    return tokens < this.dailyTokenLimit;
+  }
+
   /** Throws 429 `ai_budget_exceeded` once today's tokens reach the limit. */
   async assertWithinBudget(projectId: number): Promise<void> {
-    const { tokens } = await this.today(projectId);
-    if (tokens >= this.dailyTokenLimit) {
+    if (!(await this.withinBudget(projectId))) {
       throw new HttpError(
         429,
         'ai_budget_exceeded',

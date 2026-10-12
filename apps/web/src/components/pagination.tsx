@@ -34,7 +34,13 @@ export function Pagination({
         {formatInteger(offset + 1)}–{formatInteger(offset + shown)} of {formatInteger(total)}
       </span>
       <div className="flex gap-1">
-        <Button asChild={offset > 0} variant="outline" size="icon-sm" disabled={offset === 0}>
+        <Button
+          asChild={offset > 0}
+          variant="outline"
+          size="icon-sm"
+          disabled={offset === 0}
+          aria-label={offset > 0 ? undefined : 'Previous page'}
+        >
           {offset > 0 ? (
             <Link
               href={hrefWith(pathname, searchParams, { offset: prev || null })}
@@ -48,7 +54,13 @@ export function Pagination({
             </span>
           )}
         </Button>
-        <Button asChild={next < total} variant="outline" size="icon-sm" disabled={next >= total}>
+        <Button
+          asChild={next < total}
+          variant="outline"
+          size="icon-sm"
+          disabled={next >= total}
+          aria-label={next < total ? undefined : 'Next page'}
+        >
           {next < total ? (
             <Link href={hrefWith(pathname, searchParams, { offset: next })} aria-label="Next page">
               <ChevronRight />

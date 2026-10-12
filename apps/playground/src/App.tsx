@@ -1,6 +1,7 @@
 import { useClicklore } from '@clicklore/react';
+import { ClickloreRoutes } from '@clicklore/react/react-router';
 import { useState } from 'react';
-import { NavLink, Route, Routes } from 'react-router';
+import { NavLink, Route } from 'react-router';
 import { BillingPage } from './pages/Billing';
 import { HomePage } from './pages/Home';
 import { ProjectPage } from './pages/Project';
@@ -48,13 +49,14 @@ export function App() {
         )}
       </header>
       <main>
-        <Routes>
+        {/* Reports route patterns such as /projects/:id instead of guessed ones. */}
+        <ClickloreRoutes>
           <Route path="/" element={<HomePage />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/projects/:id" element={<ProjectPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/billing" element={<BillingPage />} />
-        </Routes>
+        </ClickloreRoutes>
       </main>
       <footer>
         {/* Rendered on every page and never clicked: shows up as an unused feature. */}

@@ -10,6 +10,12 @@ export function sessionCookieName(secure: boolean): string {
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** Sliding expiry is refreshed at most this often to avoid a write per request. */
 export const SESSION_REFRESH_MS = 24 * 60 * 60 * 1000;
+/**
+ * Max-Age of the session cookie, in seconds: the 400-day cap browsers enforce. The cookie is set
+ * once at login and never re-issued; the real (sliding) expiry is `expires_at` in Postgres, so
+ * renewal works for requests whose responses can't carry Set-Cookie (server-side fetches, SSE).
+ */
+export const SESSION_COOKIE_MAX_AGE_S = 400 * 24 * 60 * 60;
 
 export function newSessionToken(): string {
   return randomBytes(32).toString('base64url');

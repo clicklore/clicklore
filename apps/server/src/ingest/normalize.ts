@@ -9,6 +9,7 @@ import {
 } from '@clicklore/protocol';
 import { msToChTime } from '../clickhouse/client';
 import type { ElementDefRow, EventRow, NormalizedBatch, PersonRow } from '../clickhouse/rows';
+import { isUuid } from '../lib/uuid';
 
 /**
  * Turns an untrusted wire `Batch` into ClickHouse rows.
@@ -34,7 +35,8 @@ export class BatchError extends Error {
   override name = 'BatchError';
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** `Batch.i`: random base36, kept by the SDK across retries of the same batch. */
+const BATCH_ID = /^[0-9a-z]{8,32}$/;
 const UTM_KEY = /^[a-z_]{1,20}$/;
 /** Keeps session_start props (referrer + utm + screen/lang/tz) well under LIMITS.maxPropKeys. */
 const MAX_UTM_KEYS = 10;
@@ -55,6 +57,7 @@ export function normalizeBatch(input: unknown, ctx: IngestContext): NormalizedBa
     throw new BatchError(`unsupported protocol version: ${String(input.v)}`);
   if (!isFiniteNumber(input.at)) throw new BatchError('`at` must be a number');
 
+  const batchId = optionalBatchId(input.i);
   const anonId = uuid(input.a, 'a');
   const sessionId = uuid(input.s, 's');
   const userId = input.u === undefined || input.u === null ? '' : identifier(input.u, 'u');
@@ -112,7 +115,15 @@ export function normalizeBatch(input: unknown, ctx: IngestContext): NormalizedBa
     });
   }
 
-  return { events, elements, persons, dropped };
+  return { ...(batchId !== undefined && { batchId }), events, elements, persons, dropped };
+}
+
+/**
+ * Rows a batch adds, for the per-project ingest budget: events, element definitions and person
+ * traits all land in shared write queues, so all of them are charged (plus one for the request).
+ */
+export function batchCost(batch: NormalizedBatch): number {
+  return 1 + batch.events.length + batch.elements.length + batch.persons.length;
 }
 
 function normalizeEvent(
@@ -213,7 +224,7 @@ function applyFields(code: WireEventCode, raw: Rec, row: EventRow): boolean {
     }
     case 'fb': {
       row.count = uint(raw.n, UINT16_MAX);
-      const lastField = typeof raw.lf === 'string' ? parseElementId(raw.lf) : null;
+      const lastField = elementId(raw.lf);
       if (lastField !== null) row.props = { last_field: lastField.toString(36) };
       return applyElement(raw, row);
     }
@@ -221,7 +232,7 @@ function applyFields(code: WireEventCode, raw: Rec, row: EventRow): boolean {
 }
 
 function applyElement(raw: Rec, row: EventRow): boolean {
-  const id = typeof raw.el === 'string' ? parseElementId(raw.el) : null;
+  const id = elementId(raw.el);
   if (id === null) return false;
   row.element_id = id;
   row.label = text(raw.lb, LIMITS.maxLabelLength) ?? '';
@@ -257,8 +268,8 @@ function normalizeElementDef(
   projectId: number,
   updatedAt: string,
 ): ElementDefRow | null {
-  if (!isRecord(raw) || typeof raw.id !== 'string') return null;
-  const id = parseElementId(raw.id);
+  if (!isRecord(raw)) return null;
+  const id = elementId(raw.id);
   if (id === null) return null;
   const kind: ElementKind =
     typeof raw.k === 'string' && ELEMENT_KIND_SET.has(raw.k) ? (raw.k as ElementKind) : 'other';
@@ -315,8 +326,25 @@ function uint(v: unknown, max: number): number {
 }
 
 function uuid(v: unknown, field: string): string {
-  if (typeof v !== 'string' || !UUID.test(v)) throw new BatchError(`\`${field}\` must be a UUID`);
+  if (!isUuid(v)) throw new BatchError(`\`${field}\` must be a UUID`);
   return v.toLowerCase();
+}
+
+function optionalBatchId(v: unknown): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string' || !BATCH_ID.test(v)) {
+    throw new BatchError('`i` must be 8-32 lowercase base36 characters');
+  }
+  return v;
+}
+
+/**
+ * A wire element id as a number, or null when it is missing or invalid. Id 0 is rejected: it is
+ * the "no element" value of the `element_id` column (pageviews, errors, ...).
+ */
+function elementId(v: unknown): number | null {
+  const id = typeof v === 'string' ? parseElementId(v) : null;
+  return id === 0 ? null : id;
 }
 
 function identifier(v: unknown, field: string): string {
@@ -340,7 +368,7 @@ function elementIds(v: unknown): number[] {
   const ids = new Set<number>();
   for (const item of v) {
     if (ids.size >= LIMITS.maxImpressionsPerEvent) break;
-    const id = typeof item === 'string' ? parseElementId(item) : null;
+    const id = elementId(item);
     if (id !== null) ids.add(id);
   }
   return [...ids];

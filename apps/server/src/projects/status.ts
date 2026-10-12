@@ -3,7 +3,7 @@ import { type ClickHouseClient, chTimeToIso, select } from '../clickhouse/client
 
 const EPOCH = '1970-01-01 00:00:00.000';
 
-/** Adds install status (first/last event, 24h volume) to projects with two small queries. */
+/** Adds install status (first/last event, 24h volume) to projects with two small rollup queries. */
 export async function withStatus(
   ch: ClickHouseClient,
   list: Project[],
@@ -19,12 +19,14 @@ export async function withStatus(
        GROUP BY project_id`,
       { ids },
     ),
+    // Whole hours from the hourly rollup (this runs on every dashboard page): the current hour
+    // and the 24 before it, so "last 24h" here spans 24-25 hours.
     select<{ project_id: number; n: number }>(
       ch,
-      `SELECT project_id, count() AS n
-       FROM events
+      `SELECT project_id, sum(events) AS n
+       FROM project_hourly
        WHERE project_id IN {ids:Array(UInt32)}
-         AND toDate(ts) >= yesterday() AND ts >= now64(3) - INTERVAL 1 DAY
+         AND hour >= toStartOfHour(now() - INTERVAL 1 DAY)
        GROUP BY project_id`,
       { ids },
     ),

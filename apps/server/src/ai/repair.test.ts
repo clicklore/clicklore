@@ -65,6 +65,12 @@ describe('repairArguments', () => {
     );
   });
 
+  it('treats inherited names like constructor as unknown keys', () => {
+    const result = repair({ metric: 'events', constructor: 5, toString: 'y' });
+    expect(result).toMatchObject({ ok: true });
+    expect(result.ok && Object.keys(result.value)).toEqual(['metric']);
+  });
+
   it('decodes double-encoded arguments and accepts an empty string as {}', () => {
     expect(repair(JSON.stringify(JSON.stringify({ metric: 'people' })))).toMatchObject({
       ok: true,

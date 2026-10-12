@@ -1,33 +1,43 @@
-import { isPlatformBrowser } from '@angular/common';
+import { HashLocationStrategy, isPlatformBrowser, LocationStrategy } from '@angular/common';
 import {
   DestroyRef,
   type EnvironmentProviders,
+  effect,
   InjectionToken,
   inject,
+  isDevMode,
   makeEnvironmentProviders,
   PLATFORM_ID,
   provideAppInitializer,
+  type Signal,
 } from '@angular/core';
-import { NavigationEnd, Router } from '@angular/router';
-import { type ClickloreConfig, group, identify, reset, setRoute, track } from '@clicklore/browser';
-import { startClicklore } from './start';
+import { Router } from '@angular/router';
+import { type ClickloreApi, type ClickloreConfig, clicklore, init } from '@clicklore/browser';
+import { trackRoutes, userSync } from './start';
 
+// The whole SDK API, so apps import from one package and share one SDK instance.
+export * from '@clicklore/browser';
 export { routeTemplate } from './route';
 
-const api = { track, identify, group, reset, setRoute } as const;
-export type ClickloreApi = typeof api;
-
-export const CLICKLORE = new InjectionToken<ClickloreApi>('clicklore', {
+export const CLICKLORE: InjectionToken<ClickloreApi> = new InjectionToken('clicklore', {
   providedIn: 'root',
-  factory: () => api,
+  factory: () => clicklore,
 });
 
-export interface ClickloreAngularConfig extends ClickloreConfig {
-  trackRoutes?: boolean;
+export interface ClickloreUser {
+  id: string;
+  traits?: Record<string, unknown>;
 }
 
-export function isNavigationEnd(event: unknown): event is NavigationEnd {
-  return event instanceof NavigationEnd;
+export interface ClickloreAngularConfig extends ClickloreConfig {
+  /** Report route templates such as `/projects/:id` from the Router. Default `true`. */
+  trackRoutes?: boolean;
+  /**
+   * The signed-in user, kept in sync: a user is identified, `null` after a user calls `reset()`
+   * (logout), and switching users resets first. Called once in an injection context, so it can
+   * read your auth state: `user: () => inject(AuthService).user`.
+   */
+  user?: () => Signal<ClickloreUser | null | undefined>;
 }
 
 export function provideClicklore(config: ClickloreAngularConfig): EnvironmentProviders {
@@ -35,12 +45,27 @@ export function provideClicklore(config: ClickloreAngularConfig): EnvironmentPro
     provideAppInitializer(() => {
       if (!isPlatformBrowser(inject(PLATFORM_ID))) return;
 
-      startClicklore(config, {
-        isBrowser: true,
-        router: config.trackRoutes === false ? null : inject(Router, { optional: true }),
-        onDestroy: (fn) => inject(DestroyRef).onDestroy(fn),
-        isNavigationEnd,
-      });
+      const { trackRoutes: track = true, user, ...sdkConfig } = config;
+      init(sdkConfig);
+
+      const router = track ? inject(Router, { optional: true }) : null;
+      if (router && inject(LocationStrategy) instanceof HashLocationStrategy) {
+        // The SDK keys pages on `location.pathname`, which hash routing never changes.
+        if (isDevMode()) {
+          console.warn(
+            '[clicklore] withHashLocation() is not supported yet; route templates are not reported.',
+          );
+        }
+      } else if (router) {
+        const destroyRef = inject(DestroyRef);
+        trackRoutes(router, (fn) => destroyRef.onDestroy(fn));
+      }
+
+      if (user) {
+        const current = user();
+        const sync = userSync();
+        effect(() => sync(current()));
+      }
     }),
   ]);
 }

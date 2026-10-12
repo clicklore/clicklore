@@ -1,26 +1,45 @@
-import { group, identify, init, reset, setRoute, track } from '@clicklore/browser';
+import { clicklore, identify, init, reset, setRoute } from '@clicklore/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type App, createApp, defineComponent, h, inject } from 'vue';
-import { createMemoryHistory, createRouter } from 'vue-router';
-import { CLICKLORE_KEY, ClicklorePlugin, routeTemplate, useClicklore } from './index';
+import { type App, createApp, defineComponent, h, inject, nextTick, reactive, ref } from 'vue';
+import {
+  createMemoryHistory,
+  createRouter,
+  createWebHashHistory,
+  type RouterHistory,
+} from 'vue-router';
+import * as entry from './index';
+import {
+  CLICKLORE_KEY,
+  ClicklorePlugin,
+  type ClickloreUser,
+  routeTemplate,
+  useClicklore,
+} from './index';
 
-vi.mock('@clicklore/browser', () => ({
-  init: vi.fn(),
-  track: vi.fn(),
-  identify: vi.fn(),
-  group: vi.fn(),
-  reset: vi.fn(),
-  setRoute: vi.fn(),
-}));
+vi.mock('@clicklore/browser', () => {
+  const api = {
+    track: vi.fn(),
+    identify: vi.fn(),
+    group: vi.fn(),
+    reset: vi.fn(),
+    setRoute: vi.fn(),
+    optIn: vi.fn(),
+    optOut: vi.fn(),
+    flush: vi.fn(),
+    shutdown: vi.fn(),
+    getAnonymousId: vi.fn(),
+    getSessionId: vi.fn(),
+  };
+  return { ...api, init: vi.fn(), clicklore: api, SDK_VERSION: 'test' };
+});
 
 const config = { projectKey: 'cl_test', host: 'https://ingest.example.com', debug: true };
-const api = { track, identify, group, reset, setRoute };
 const mountedApps: App[] = [];
 const page = defineComponent({ render: () => h('div') });
 
-function makeRouter() {
+function makeRouter(history: RouterHistory = createMemoryHistory()) {
   return createRouter({
-    history: createMemoryHistory(),
+    history,
     routes: [
       { path: '/', component: page },
       {
@@ -59,17 +78,15 @@ afterEach(() => {
 });
 
 describe('ClicklorePlugin', () => {
-  it('initializes with SDK config without the router', async () => {
+  it('initializes with SDK config without the adapter options', async () => {
     const router = makeRouter();
     await router.push('/');
     const app = createApp(page);
-    app.use(ClicklorePlugin, { ...config, router });
+    app.use(ClicklorePlugin, { ...config, router, trackRoutes: true, user: null });
 
     expect(init).toHaveBeenCalledExactlyOnceWith(config);
-    expect(app.config.globalProperties.$clicklore).toEqual(api);
-    expect(app.runWithContext(() => inject(CLICKLORE_KEY))).toBe(
-      app.config.globalProperties.$clicklore,
-    );
+    expect(app.config.globalProperties.$clicklore).toBe(clicklore);
+    expect(app.runWithContext(() => inject(CLICKLORE_KEY))).toBe(clicklore);
     await router.isReady();
   });
 
@@ -82,6 +99,10 @@ describe('ClicklorePlugin', () => {
 
     await router.push('/projects/42');
     expect(setRoute).toHaveBeenCalledExactlyOnceWith('/projects/:id');
+
+    await router.push('/projects/43');
+    expect(setRoute).toHaveBeenLastCalledWith('/projects/:id');
+    expect(setRoute).toHaveBeenCalledTimes(2);
 
     await router.push('/projects/42/settings');
     expect(setRoute).toHaveBeenLastCalledWith('/projects/:id/settings');
@@ -127,6 +148,44 @@ describe('ClicklorePlugin', () => {
     expect(setRoute).toHaveBeenCalledExactlyOnceWith('/projects/:id');
   });
 
+  it('can leave route templates to the SDK', async () => {
+    const router = makeRouter();
+    const afterNavigation = vi.spyOn(router, 'afterEach');
+    createApp(page).use(ClicklorePlugin, { ...config, router, trackRoutes: false });
+    await router.push('/projects/42');
+
+    expect(init).toHaveBeenCalledOnce();
+    expect(afterNavigation).not.toHaveBeenCalled();
+    expect(setRoute).not.toHaveBeenCalled();
+  });
+
+  it('stops tracking routes when the app unmounts', async () => {
+    const router = makeRouter();
+    await router.push('/');
+    const app = createApp(page)
+      .use(router)
+      .use(ClicklorePlugin, { ...config, router });
+    mount(app);
+    await router.isReady();
+    mountedApps.splice(0);
+    app.unmount();
+    vi.mocked(setRoute).mockClear();
+
+    await router.push('/projects/42');
+    expect(setRoute).not.toHaveBeenCalled();
+  });
+
+  it('does not report hash history routes and warns', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const router = makeRouter(createWebHashHistory());
+    createApp(page).use(ClicklorePlugin, { ...config, router });
+    await router.push('/projects/42');
+
+    expect(init).toHaveBeenCalledOnce();
+    expect(setRoute).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Hash history'));
+  });
+
   it('does nothing during SSR', () => {
     const router = makeRouter();
     const afterNavigation = vi.spyOn(router, 'afterEach');
@@ -135,14 +194,62 @@ describe('ClicklorePlugin', () => {
     const provide = vi.spyOn(app, 'provide');
     vi.stubGlobal('window', undefined);
 
-    app.use(ClicklorePlugin, { ...config, router });
+    app.use(ClicklorePlugin, { ...config, router, user: { id: 'u1' } });
 
     expect(init).not.toHaveBeenCalled();
+    expect(identify).not.toHaveBeenCalled();
     expect(setRoute).not.toHaveBeenCalled();
     expect(afterNavigation).not.toHaveBeenCalled();
     expect(ready).not.toHaveBeenCalled();
     expect(provide).not.toHaveBeenCalled();
     expect(app.config.globalProperties.$clicklore).toBeUndefined();
+  });
+});
+
+describe('user option', () => {
+  it('identifies, re-identifies on trait changes, resets on logout and on switching users', async () => {
+    const user = ref<ClickloreUser | null>(null);
+    const app = createApp(page).use(ClicklorePlugin, { ...config, user });
+    mount(app);
+    expect(identify).not.toHaveBeenCalled();
+
+    user.value = { id: 'u1', traits: { plan: 'pro' } };
+    await nextTick();
+    expect(identify).toHaveBeenCalledExactlyOnceWith('u1', { plan: 'pro' });
+
+    user.value = { id: 'u1', traits: { plan: 'pro' } };
+    await nextTick();
+    expect(identify).toHaveBeenCalledOnce();
+
+    user.value = { id: 'u1', traits: { plan: 'team' } };
+    await nextTick();
+    expect(identify).toHaveBeenLastCalledWith('u1', { plan: 'team' });
+
+    user.value = { id: 'u2' };
+    await nextTick();
+    expect(reset).toHaveBeenCalledOnce();
+    expect(identify).toHaveBeenLastCalledWith('u2', undefined);
+
+    user.value = null;
+    await nextTick();
+    expect(reset).toHaveBeenCalledTimes(2);
+  });
+
+  it('accepts getters, follows deep changes, and stops on unmount', async () => {
+    const state = reactive({ user: { id: 'u1', traits: { plan: 'pro' } } });
+    const app = createApp(page).use(ClicklorePlugin, { ...config, user: () => state.user });
+    expect(identify).toHaveBeenCalledExactlyOnceWith('u1', { plan: 'pro' });
+    mount(app);
+
+    state.user.traits.plan = 'team';
+    await nextTick();
+    expect(identify).toHaveBeenLastCalledWith('u1', expect.objectContaining({ plan: 'team' }));
+
+    mountedApps.splice(0);
+    app.unmount();
+    state.user = { id: 'u2', traits: { plan: 'pro' } };
+    await nextTick();
+    expect(identify).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -181,7 +288,7 @@ describe('useClicklore', () => {
     app.use(ClicklorePlugin, config);
     mount(app);
 
-    expect(actual).toEqual(api);
+    expect(actual).toBe(clicklore);
     expect(actual).toBe(provided);
     expect(actual).toBe(app.config.globalProperties.$clicklore);
   });
@@ -197,8 +304,16 @@ describe('useClicklore', () => {
       }),
     );
 
-    expect(actual).toEqual(api);
+    expect(actual).toBe(clicklore);
     expect(useClicklore()).toBe(actual);
     expect(init).not.toHaveBeenCalled();
+  });
+});
+
+describe('@clicklore/vue', () => {
+  it('re-exports the whole SDK API', async () => {
+    const sdk = await vi.importActual<Record<string, unknown>>('@clicklore/browser');
+    const exported: Record<string, unknown> = entry;
+    for (const name of Object.keys(sdk)) expect(exported, name).toHaveProperty(name);
   });
 });

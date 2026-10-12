@@ -15,6 +15,7 @@ import { loadConfig } from '../config';
 import { IngestService } from '../ingest/service';
 import { Secret } from '../lib/secret';
 import { runMigrations } from '../migrations';
+import { integrationInfra } from '../testing/infra';
 import { runTool, type ToolContext } from './tools';
 
 /**
@@ -24,9 +25,7 @@ import { runTool, type ToolContext } from './tools';
 
 const base = { ...loadConfig(), logLevel: 'silent' as const };
 const config = { ...base, ai: { ...base.ai, apiKey: new Secret('test-key') } };
-const reachable = await fetch(`${base.clickhouse.url.replace(/\/$/, '')}/ping`)
-  .then((r) => r.ok)
-  .catch(() => false);
+const reachable = await integrationInfra(base);
 
 const HOUR = 3_600_000;
 
@@ -99,7 +98,14 @@ describe.skipIf(!reachable)('AI routes and tools (integration)', () => {
     });
     cookie = String(signup.headers['set-cookie']).split(';')[0]!;
     project = (await api('GET', '/api/projects')).json<ProjectsResponse>().projects[0]!;
-    tools = { ch: services.ch, projectId: project.id, now, areas: async () => new Map() };
+    tools = {
+      ch: services.ch,
+      query: {},
+      log: app.log,
+      projectId: project.id,
+      now,
+      areas: async () => new Map(),
+    };
 
     const ingest = new IngestService(services.writer);
     const ctx = {

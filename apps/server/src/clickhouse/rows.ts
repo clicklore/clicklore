@@ -55,6 +55,8 @@ export interface PersonRow {
 }
 
 export interface NormalizedBatch {
+  /** client batch id (`Batch.i`), used to answer retries of an already stored batch */
+  batchId?: string;
   events: EventRow[];
   elements: ElementDefRow[];
   persons: PersonRow[];

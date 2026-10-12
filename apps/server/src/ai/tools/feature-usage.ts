@@ -77,6 +77,7 @@ export const featureUsage = defineTool<Args>({
         minViewers: args.minViewers ?? 3,
         limit: args.limit ?? 10,
       },
+      ctx.query,
     );
     const elements = await compactElements(
       ctx,

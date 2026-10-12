@@ -3,9 +3,10 @@
 import type { LiveCategory, LiveEvent } from '@clicklore/protocol/api';
 import { Pause, Play, Radio, RotateCw, Search, TriangleAlert } from 'lucide-react';
 import Link from 'next/link';
-import { useDeferredValue, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState } from '@/components/empty-state';
 import { PageHeader } from '@/components/page-header';
+import { useNow } from '@/components/time';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatCompact } from '@/lib/format';
@@ -15,11 +16,12 @@ import { LiveEventRow } from './live-event-row';
 import { PresencePanel } from './presence-panel';
 import { searchText } from './sentence';
 import { type LiveStatus, useLiveStream } from './use-live-stream';
-import { useNow } from './use-now';
 
 const SPARK_SECONDS = 60;
 /** Identical actions this close together render as one row with a count. */
 const COLLAPSE_MS = 3000;
+/** Screen readers hear a summary of new events at most this often, not every event. */
+const ANNOUNCE_MS = 30_000;
 
 interface FeedItem {
   event: LiveEvent;
@@ -60,8 +62,9 @@ export function LiveView({
   /** dev only: link to the playground pointed at this project */
   playgroundUrl: string | null;
 }) {
+  // The view itself never ticks: relative times and the rolling counters update in small leaf
+  // components, so the (memoised) feed rows only re-render when the events change.
   const live = useLiveStream(projectId);
-  const now = useNow(1000);
   const [hidden, setHidden] = useState<ReadonlySet<LiveCategory>>(new Set());
   const [problemsOnly, setProblemsOnly] = useState(false);
   const [query, setQuery] = useState('');
@@ -88,7 +91,6 @@ export function LiveView({
     [live.events, hidden, problemsOnly, deferredQuery],
   );
 
-  const rates = useRates([...live.pending, ...live.events], now);
   const toggle = (category: LiveCategory) =>
     setHidden((prev) => {
       const next = new Set(prev);
@@ -132,18 +134,7 @@ export function LiveView({
         }
       />
 
-      <section className="mb-5 grid gap-2 sm:grid-cols-3">
-        <Counter label="Active sessions" value={live.presence.length} hint="last 5 minutes" />
-        <Counter label="Events" value={rates.lastMinute} hint="last minute">
-          <Sparkline buckets={rates.perSecond} />
-        </Counter>
-        <Counter
-          label="Friction & errors"
-          value={rates.problemsLastFive}
-          hint="last 5 minutes"
-          tone={rates.problemsLastFive > 0 ? 'friction' : undefined}
-        />
-      </section>
+      <LiveCounters events={live.events} pending={live.pending} sessions={live.presenceTotal} />
 
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
         <section className="min-w-0 rounded-lg border bg-card">
@@ -235,14 +226,14 @@ export function LiveView({
               No events match these filters.
             </p>
           ) : (
-            <ul aria-live="polite" aria-relevant="additions">
+            // A log, but not a live region: announcing every event would drown screen readers.
+            <ul role="log" aria-live="off" aria-label="Live events">
               {visible.map(({ event, count }) => (
                 <LiveEventRow
                   key={event.id}
                   event={event}
                   count={count}
                   projectId={projectId}
-                  now={now}
                   animate={!live.initialIds.has(event.id)}
                 />
               ))}
@@ -250,9 +241,63 @@ export function LiveView({
           )}
         </section>
 
-        <PresencePanel presence={live.presence} projectId={projectId} now={now} />
+        <PresencePanel presence={live.presence} total={live.presenceTotal} projectId={projectId} />
       </div>
+      <FeedAnnouncer received={live.received} />
     </>
+  );
+}
+
+/** "12 new events": a polite summary every `ANNOUNCE_MS` when something arrived. */
+function FeedAnnouncer({ received }: { received: number }) {
+  const [message, setMessage] = useState('');
+  const receivedRef = useRef(received);
+  const announcedRef = useRef(received);
+  useEffect(() => {
+    receivedRef.current = received;
+  }, [received]);
+  useEffect(() => {
+    const id = setInterval(() => {
+      const fresh = receivedRef.current - announcedRef.current;
+      announcedRef.current = receivedRef.current;
+      if (fresh > 0) {
+        setMessage(`${formatCompact(fresh)} new ${fresh === 1 ? 'event' : 'events'} in the feed`);
+      }
+    }, ANNOUNCE_MS);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    <p className="sr-only" role="status">
+      {message}
+    </p>
+  );
+}
+
+/** The three counters above the feed; re-render every second on their own. */
+function LiveCounters({
+  events,
+  pending,
+  sessions,
+}: {
+  events: LiveEvent[];
+  pending: LiveEvent[];
+  sessions: number;
+}) {
+  const now = useNow();
+  const rates = useMemo(() => rollingRates([pending, events], now), [pending, events, now]);
+  return (
+    <section className="mb-5 grid gap-2 sm:grid-cols-3">
+      <Counter label="Active sessions" value={sessions} hint="last 5 minutes" />
+      <Counter label="Events" value={rates.lastMinute} hint="last minute">
+        <Sparkline buckets={rates.perSecond} />
+      </Counter>
+      <Counter
+        label="Friction & errors"
+        value={rates.problemsLastFive}
+        hint="last 5 minutes"
+        tone={rates.problemsLastFive > 0 ? 'friction' : undefined}
+      />
+    </section>
   );
 }
 
@@ -297,11 +342,11 @@ function PlaybackButton({
   );
 }
 
-function useRates(events: LiveEvent[], now: number) {
-  return useMemo(() => {
-    const perSecond = new Array<number>(SPARK_SECONDS).fill(0);
-    let lastMinute = 0;
-    let problemsLastFive = 0;
+function rollingRates(lists: LiveEvent[][], now: number) {
+  const perSecond = new Array<number>(SPARK_SECONDS).fill(0);
+  let lastMinute = 0;
+  let problemsLastFive = 0;
+  for (const events of lists) {
     for (const e of events) {
       const age = now - Date.parse(e.ts);
       if (age < 0 || age >= 5 * 60_000) continue;
@@ -312,8 +357,8 @@ function useRates(events: LiveEvent[], now: number) {
         perSecond[bucket] = (perSecond[bucket] ?? 0) + 1;
       }
     }
-    return { perSecond, lastMinute, problemsLastFive };
-  }, [events, now]);
+  }
+  return { perSecond, lastMinute, problemsLastFive };
 }
 
 function Counter({

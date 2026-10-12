@@ -18,7 +18,8 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { elementName, FRICTION_META } from '@/components/element-meta';
-import { formatDuration, formatTime } from '@/lib/format';
+import { LocalTime } from '@/components/time';
+import { formatDuration } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 const SESSION_LEVEL = new Set<EventType>(['session_start', 'identify']);
@@ -215,12 +216,13 @@ function PageGroupCard({
           )}
         </span>
         {group.view && (
-          <span
+          <LocalTime
+            iso={group.view.ts}
+            format="time"
             className="shrink-0 text-xs text-muted-foreground tabular"
-            title={formatTime(group.view.ts)}
           >
             {offset(group.view.ts)}
-          </span>
+          </LocalTime>
         )}
       </div>
       {group.events.length > 0 && (
@@ -270,12 +272,13 @@ function TrailLine({
           <span className="block truncate font-mono text-[11px] text-muted-foreground">{sub}</span>
         )}
       </span>
-      <span
+      <LocalTime
+        iso={e.ts}
+        format="time"
         className="shrink-0 pt-0.5 text-[11px] text-muted-foreground tabular"
-        title={formatTime(e.ts)}
       >
         {offset(e.ts)}
-      </span>
+      </LocalTime>
     </>
   );
   const className = cn(

@@ -1,13 +1,12 @@
 'use client';
 
 import {
+  type ClickloreApi,
   type ClickloreConfig,
-  group,
+  clicklore,
   identify,
   init,
   reset,
-  setRoute,
-  track,
 } from '@clicklore/browser';
 import { type ReactNode, useEffect, useRef } from 'react';
 
@@ -17,9 +16,25 @@ export interface ClickloreUser {
 }
 
 export interface ClickloreProviderProps extends ClickloreConfig {
-  /** The signed-in user. Passing `null` after a user was set calls `reset()` (logout). */
+  /**
+   * The signed-in user. Passing `null` after a user was set calls `reset()` (logout); switching
+   * straight to another user resets first, so they don't share an anonymous id or session.
+   */
   user?: ClickloreUser | null;
   children?: ReactNode;
+}
+
+/**
+ * Compares traits by value, so an inline `traits` object doesn't re-identify on every render.
+ * Values JSON can't encode (BigInt, cycles) fall back to comparing the object reference.
+ */
+function traitsKey(traits: Record<string, unknown> | undefined): unknown {
+  if (!traits) return '';
+  try {
+    return JSON.stringify(traits);
+  } catch {
+    return traits;
+  }
 }
 
 /**
@@ -34,23 +49,23 @@ export function ClickloreProvider({ user, children, ...config }: ClickloreProvid
   }, []);
 
   const userId = user?.id ?? null;
-  const traitsKey = user?.traits ? JSON.stringify(user.traits) : '';
-  const previousUser = useRef<string | null>(null);
+  const traits = user?.traits;
+  const key = traitsKey(traits);
+  // What the SDK was last told, so StrictMode's repeated effects don't identify twice.
+  const synced = useRef<{ id: string | null; key: unknown }>({ id: null, key: '' });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: traits are compared by value through `key`
   useEffect(() => {
-    if (userId) {
-      identify(userId, traitsKey ? (JSON.parse(traitsKey) as Record<string, unknown>) : undefined);
-    } else if (previousUser.current) {
-      reset();
-    }
-    previousUser.current = userId;
-  }, [userId, traitsKey]);
+    const last = synced.current;
+    if (last.id === userId && last.key === key) return;
+    if (last.id && last.id !== userId) reset();
+    if (userId) identify(userId, traits);
+    synced.current = { id: userId, key };
+  }, [userId, key]);
 
   return children;
 }
 
-const api = { track, identify, group, reset, setRoute } as const;
-
 /** Stable access to the Clicklore API inside components. */
-export function useClicklore(): typeof api {
-  return api;
+export function useClicklore(): ClickloreApi {
+  return clicklore;
 }

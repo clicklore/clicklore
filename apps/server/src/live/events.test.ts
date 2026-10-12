@@ -2,14 +2,7 @@ import type { EventType } from '@clicklore/protocol';
 import { EVENT_TYPE_BY_CODE } from '@clicklore/protocol';
 import { describe, expect, it } from 'vitest';
 import { nameFromTraits } from './directory';
-import {
-  actionPhrase,
-  categoryOf,
-  type LiveRow,
-  liveDetail,
-  liveEventId,
-  toLiveEvent,
-} from './events';
+import { actionPhrase, categoryOf, type LiveRow, liveEventId, toLiveEvent } from './events';
 
 function live(type: EventType, overrides: Partial<LiveRow> = {}): LiveRow {
   return {
@@ -57,19 +50,6 @@ describe('categoryOf', () => {
     expect(categoryOf('slow_interaction')).toBe('friction');
     expect(categoryOf('quick_back')).toBe('navigation');
     expect(categoryOf('identify')).toBe('session');
-  });
-});
-
-describe('liveDetail', () => {
-  it('describes what happened', () => {
-    expect(liveDetail(live('failed_action', { status: 500, message: 'POST /api/upgrade' }))).toBe(
-      'HTTP 500 · POST /api/upgrade',
-    );
-    expect(liveDetail(live('failed_action', { status: 0 }))).toBe('Network error');
-    expect(liveDetail(live('field_value', { value: 'relaunch' }))).toBe('relaunch');
-    expect(liveDetail(live('slow_interaction', { duration_ms: 712 }))).toBe('712 ms to respond');
-    expect(liveDetail(live('custom', { name: 'project_created' }))).toBe('project_created');
-    expect(liveDetail(live('click'))).toBeNull();
   });
 });
 

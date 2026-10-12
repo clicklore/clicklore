@@ -10,49 +10,53 @@ function runWebpack(
   return next.webpack(config, context) as Record<string, unknown>;
 }
 
+const ours = (options: Record<string, unknown> = { root: process.cwd() }) => ({
+  loader: expect.stringMatching(/\/loader\.cjs$/),
+  options,
+});
+const fresh = (options?: Record<string, unknown>) => ({
+  condition: { not: 'foreign' },
+  loaders: [ours(options)],
+});
+
 describe('withClicklore', () => {
-  it('merges Turbopack loaders and keeps other settings', () => {
-    const existingRule = { loaders: ['existing-loader'], type: 'typescript' };
+  it('adds fresh rules for every JSX-capable extension and keeps other settings', () => {
     const input = {
       reactStrictMode: true,
       turbopack: {
         resolveAlias: { old: 'new' },
-        rules: { '*.tsx': existingRule, '*.css': { loaders: ['css-loader'] } },
+        rules: { '*.css': { loaders: ['css-loader'] } },
       },
     };
-    const out = withClicklore(input, { root: '/project', include: /custom/, exclude: /ignored/ });
+    const out = withClicklore(input, { root: '/project' });
     expect(out.reactStrictMode).toBe(true);
     expect(out.turbopack.resolveAlias).toEqual(input.turbopack.resolveAlias);
-    expect(out.turbopack.rules['*.css']).toEqual(input.turbopack.rules['*.css']);
-    expect(out.turbopack.rules['*.tsx']).toEqual({
-      type: 'typescript',
-      condition: { not: 'foreign' },
-      loaders: [
-        'existing-loader',
-        { loader: expect.stringMatching(/\/loader\.cjs$/), options: { root: '/project' } },
-      ],
-    });
-    expect(out.turbopack).toMatchObject({
-      rules: {
-        '*.jsx': {
-          condition: { not: 'foreign' },
-          loaders: [{ loader: expect.any(String), options: { root: '/project' } }],
-        },
-      },
+    expect(out.turbopack.rules).toEqual({
+      '*.css': input.turbopack.rules['*.css'],
+      '*.tsx': fresh({ root: '/project' }),
+      '*.jsx': fresh({ root: '/project' }),
+      '*.js': fresh({ root: '/project' }),
+      '*.mjs': fresh({ root: '/project' }),
     });
     expect(JSON.parse(JSON.stringify(out.turbopack))).toEqual(out.turbopack);
-    expect(existingRule).toEqual({ loaders: ['existing-loader'], type: 'typescript' });
-    expect(out.turbopack.rules['*.tsx']).not.toHaveProperty('as');
   });
 
-  it('preserves existing conditions while excluding foreign files', () => {
+  it('appends to existing rules without touching their condition or settings', () => {
+    const existingRule = { loaders: ['existing-loader'], type: 'typescript' };
+    const conditional = { condition: 'browser', loaders: ['browser-loader'] };
     const out = withClicklore({
-      turbopack: { rules: { '*.tsx': { condition: 'browser', loaders: ['existing'] } } },
+      turbopack: { rules: { '*.tsx': existingRule, '*.jsx': conditional } },
     });
-    expect(out.turbopack.rules['*.tsx']).toMatchObject({
-      condition: { all: ['browser', { not: 'foreign' }] },
-      loaders: ['existing', { options: { root: process.cwd() } }],
+    expect(out.turbopack.rules['*.tsx']).toEqual({
+      type: 'typescript',
+      loaders: ['existing-loader', ours()],
     });
+    expect(out.turbopack.rules['*.jsx']).toEqual({
+      condition: 'browser',
+      loaders: ['browser-loader', ours()],
+    });
+    expect(existingRule).toEqual({ loaders: ['existing-loader'], type: 'typescript' });
+    expect(out.turbopack.rules['*.tsx']).not.toHaveProperty('as');
   });
 
   it('supports loader shorthand and conditional rule collections', () => {
@@ -60,17 +64,23 @@ describe('withClicklore', () => {
     const out = withClicklore({
       turbopack: { rules: { '*.tsx': ['first-loader'], '*.jsx': [conditional] } },
     });
-    expect(out.turbopack.rules['*.tsx']).toMatchObject({
-      condition: { not: 'foreign' },
-      loaders: ['first-loader', { loader: expect.any(String) }],
-    });
-    expect(out.turbopack.rules['*.jsx']).toEqual([
-      conditional,
-      {
-        condition: { not: 'foreign' },
-        loaders: [{ loader: expect.any(String), options: { root: process.cwd() } }],
-      },
-    ]);
+    expect(out.turbopack.rules['*.tsx']).toEqual(['first-loader', ours()]);
+    expect(out.turbopack.rules['*.jsx']).toEqual([conditional, fresh()]);
+  });
+
+  it('passes include and exclude to the loader as JSON', () => {
+    const out = withClicklore<{ turbopack?: { rules?: Record<string, unknown> } }>(
+      {},
+      { root: '/project', include: /^src\//i, exclude: /\.stories\./ },
+    );
+    const options = {
+      root: '/project',
+      include: { source: '^src\\/', flags: 'i' },
+      exclude: { source: '\\.stories\\.', flags: '' },
+    };
+    expect(out.turbopack?.rules?.['*.tsx']).toEqual(fresh(options));
+    expect(JSON.parse(JSON.stringify(out.turbopack))).toEqual(out.turbopack);
+    expect(runWebpack(out)).toMatchObject({ module: { rules: [{ use: [{ options }] }] } });
   });
 
   it('wraps the existing webpack hook and uses the config it returns', () => {
@@ -90,16 +100,22 @@ describe('withClicklore', () => {
         rules: [
           'from-hook',
           {
-            test: /\.[jt]sx$/,
             exclude: /node_modules/,
             enforce: 'pre',
-            use: [
-              { loader: expect.stringMatching(/\/loader\.cjs$/), options: { root: '/project' } },
-            ],
+            use: [ours({ root: '/project' })],
           },
         ],
       },
     });
+  });
+
+  it('runs the webpack loader on JavaScript files too', () => {
+    const out = runWebpack(withClicklore());
+    const module = out.module as { rules: Array<{ test: RegExp }> };
+    const test = module.rules[0]?.test;
+    for (const file of ['a.tsx', 'a.jsx', 'a.js', 'a.mjs'])
+      expect(test?.test(file), file).toBe(true);
+    for (const file of ['a.ts', 'a.css', 'a.cjs']) expect(test?.test(file), file).toBe(false);
   });
 
   it('creates webpack module rules when none exist', () => {

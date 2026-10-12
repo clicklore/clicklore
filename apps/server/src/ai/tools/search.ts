@@ -45,6 +45,7 @@ export const searchElements = defineTool<ElementArgs>({
        ORDER BY n_clicks DESC
        LIMIT {limit:UInt32}`,
       { project: ctx.projectId, q: args.query, now: msToChTime(ctx.now), limit: args.limit ?? 10 },
+      ctx.query,
     );
     const elements = await compactElements(
       ctx,

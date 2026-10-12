@@ -17,8 +17,15 @@ export interface IngestResult {
 }
 
 export class IngestService {
-  /** element definitions already queued recently (project:id:content-hash) */
+  /**
+   * Element definitions already queued recently (project:id:content-hash). A definition the
+   * writer finally drops (queue full, ClickHouse outage) is forgotten again, so the next batch
+   * that carries it queues it once more instead of the element staying blank until a restart.
+   */
   private readonly storedDefs = new Lru<string, true>(50_000);
+  private readonly forgetDefs = (rows: ElementDefRow[]) => {
+    for (const def of rows) this.storedDefs.delete(defKey(def));
+  };
 
   /** `onStored` runs after a batch's events are persisted (live stream fan-out); it must not throw. */
   constructor(
@@ -38,7 +45,10 @@ export class IngestService {
    * Rejects with the writer's InsertRejected / StorageUnavailable / Backpressure errors.
    */
   async store(batch: NormalizedBatch): Promise<IngestResult> {
-    this.writer.writeElements(batch.elements.filter((def) => this.isNewDef(def)));
+    this.writer.writeElements(
+      batch.elements.filter((def) => this.isNewDef(def)),
+      this.forgetDefs,
+    );
     this.writer.writePersons(batch.persons);
     await this.writer.writeEvents(batch.events);
     this.onStored?.(batch);

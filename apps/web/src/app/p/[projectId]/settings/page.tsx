@@ -1,17 +1,16 @@
-import type { ProjectWithStatus } from '@clicklore/protocol/api';
 import type { Metadata } from 'next';
 import { PageHeader } from '@/components/page-header';
 import { InstallSnippets } from '@/components/settings/install-snippets';
 import { LiveStatus } from '@/components/settings/live-status';
 import { IngestKey, OriginsEditor, ProjectNameForm } from '@/components/settings/project-forms';
-import { apiFetch, PUBLIC_API_URL } from '@/lib/api';
+import { PUBLIC_API_URL } from '@/lib/api';
 import type { ProjectPageProps } from '@/lib/params';
+import { getProjectContext } from '@/lib/project';
 
 export const metadata: Metadata = { title: 'Settings' };
 
 export default async function SettingsPage({ params }: ProjectPageProps) {
-  const { projectId } = await params;
-  const project = await apiFetch<ProjectWithStatus>(`/api/projects/${projectId}`);
+  const { project } = await getProjectContext(params);
 
   return (
     <>
@@ -24,7 +23,7 @@ export default async function SettingsPage({ params }: ProjectPageProps) {
 
         <SettingsSection
           title="Install"
-          description="Pick your stack. The SDK is ~10 KB, has no dependencies and starts capturing immediately."
+          description="Pick your stack. The SDK is about 12 KB, has no dependencies and starts capturing immediately."
         >
           <InstallSnippets projectKey={project.key} host={PUBLIC_API_URL} />
         </SettingsSection>

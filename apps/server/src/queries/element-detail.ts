@@ -2,9 +2,10 @@ import type { FrictionType } from '@clicklore/protocol';
 import type { ElementDetailResponse } from '@clicklore/protocol/api';
 import { type ClickHouseClient, chTimeToIso, select } from '../clickhouse/client';
 import { notFound } from '../http/errors';
+import { eventDetail } from './detail';
 import { queryElements } from './elements';
 import { type DayRange, fillDays } from './range';
-import { EVENTS_RANGE, FRICTION_IN, ROLLUP_RANGE } from './sql';
+import { EVENTS_RANGE, FRICTION_IN, FRICTION_SUM_TOTAL, ROLLUP_RANGE } from './sql';
 
 export async function queryElementDetail(
   ch: ClickHouseClient,
@@ -33,8 +34,7 @@ export async function queryElementDetail(
               sum(clicks) AS n_clicks,
               uniqMerge(clickers) AS n_people,
               sum(impressions) AS n_impressions,
-              sum(rage_click) + sum(dead_click) + sum(error_click) + sum(failed_action)
-                + sum(slow_interaction) + sum(field_error) AS n_friction
+              ${FRICTION_SUM_TOTAL} AS n_friction
        FROM element_daily
        WHERE ${ROLLUP_RANGE} AND element_id = {el:UInt64}
        GROUP BY day ORDER BY day`,
@@ -75,11 +75,11 @@ export async function queryElementDetail(
       message: string;
       status: number;
       duration_ms: number;
-      n: number;
+      count: number;
     }>(
       ch,
       `SELECT type, ts, person, session_id,
-              message, status, duration_ms, count AS n
+              message, status, duration_ms, count
        FROM events
        WHERE ${EVENTS_RANGE} AND type IN (${FRICTION_IN}) AND element_id = {el:UInt64}
        ORDER BY ts DESC LIMIT 20`,
@@ -124,7 +124,7 @@ export async function queryElementDetail(
       ts: chTimeToIso(r.ts),
       personId: r.person,
       sessionId: r.session_id,
-      detail: frictionDetail(r.type, r),
+      detail: eventDetail(r),
     })),
   };
 }
@@ -139,22 +139,4 @@ function mergeLabels(rows: Array<{ label: string; n: number }>, defaultLabel: st
   return [...merged]
     .map(([label, clicks]) => ({ label, clicks }))
     .sort((a, b) => b.clicks - a.clicks);
-}
-
-function frictionDetail(
-  type: FrictionType,
-  r: { message: string; status: number; duration_ms: number; n: number },
-): string | null {
-  switch (type) {
-    case 'rage_click':
-      return `${r.n} clicks`;
-    case 'error_click':
-      return r.message || null;
-    case 'failed_action':
-      return `${r.status === 0 ? 'Network error' : `HTTP ${r.status}`}${r.message ? ` · ${r.message}` : ''}`;
-    case 'slow_interaction':
-      return `${r.duration_ms} ms`;
-    default:
-      return null;
-  }
 }

@@ -1,4 +1,10 @@
-import { LIMITS, type Scalar, type WireEvent } from '@clicklore/protocol';
+import {
+  ANNOTATION_ATTR,
+  type ElementDef,
+  LIMITS,
+  type Scalar,
+  type WireEvent,
+} from '@clicklore/protocol';
 import { createActivity } from './activity';
 import { Batcher } from './batcher';
 import { clicks } from './capture/clicks';
@@ -7,38 +13,52 @@ import { errors } from './capture/errors';
 import { forms } from './capture/forms';
 import { impressions } from './capture/impressions';
 import { network } from './capture/network';
-import { type NavReason, pages } from './capture/pages';
+import { pages } from './capture/pages';
 import { slowInteractions } from './capture/slow';
 import { fieldValues } from './capture/values';
 import { type ClickloreConfig, type ResolvedConfig, resolveConfig } from './config';
-import type {
-  Activity,
-  Ctx,
-  ElementRef,
-  EventInput,
-  LastClick,
-  Module,
-  PageHooks,
-  PageInfo,
+import {
+  type Activity,
+  type Click,
+  type Ctx,
+  type ElementRef,
+  type EventInput,
+  listen,
+  type Module,
+  type NavReason,
+  type PageHooks,
+  type PageInfo,
 } from './context';
-import { type Described, describe, interactiveSelector, labelOf } from './elements';
+import { Delivery, type FlushMode, RetryStore } from './delivery';
+import { describe, interactiveSelector, kindOf, labelOf } from './elements';
 import { isUuid, uuidv4 } from './ids';
 import { routeTemplate } from './routes';
 import { Sessions } from './session';
-import { createStore, type KeyValueStore } from './storage';
-import { clean, truncate } from './text';
+import { createStore, type KeyValueStore, readJson } from './storage';
+import { clean, redactPersonal, truncate } from './text';
 import { createTransport, type Transport } from './transport';
-
-const RETRY_BASE_MS = 2000;
-/** The first batch of a page load goes out quickly, so the Live hint is learned early. */
-const FIRST_FLUSH_MS = 1000;
-/** Flush interval while someone watches the project live, and how long that lasts per hint. */
-const LIVE_FLUSH_MS = 500;
-const LIVE_WINDOW_MS = 60_000;
 
 type Consent = 'in' | 'out';
 
-function sanitizeProps(props: Record<string, unknown> | undefined): Record<string, Scalar> {
+/** Storage keys that identify the visitor or hold their data: anon, user, groups, session, retries. */
+const VISITOR_KEYS = ['a', 'u', 'g', 's', 'q'];
+
+/** A cached description, reused while what its id was derived from is unchanged. */
+interface Described {
+  def: ElementDef;
+  /** kind, annotation and track attribute at the time of description */
+  inputs: string;
+  /** fallback ids also depend on the route (and the label, kept in `def.l`) */
+  route: string;
+}
+
+const isFallback = (def: ElementDef) => def.tr === undefined && def.s === undefined;
+
+/** Custom event props are redacted (emails, long numbers); user traits are kept as given. */
+function sanitizeProps(
+  props: Record<string, unknown> | undefined,
+  redact: boolean,
+): Record<string, Scalar> {
   const out: Record<string, Scalar> = {};
   if (!props) return out;
   let count = 0;
@@ -47,12 +67,21 @@ function sanitizeProps(props: Record<string, unknown> | undefined): Record<strin
     const k = truncate(key, LIMITS.maxNameLength);
     if (value === null || typeof value === 'boolean') out[k] = value;
     else if (typeof value === 'number') out[k] = Number.isFinite(value) ? value : null;
-    else if (typeof value === 'string') out[k] = truncate(value, LIMITS.maxPropValueLength);
+    else if (typeof value === 'string')
+      out[k] = truncate(redact ? redactPersonal(value) : value, LIMITS.maxPropValueLength);
     else if (value instanceof Date) out[k] = value.toISOString();
     else continue;
     count++;
   }
   return out;
+}
+
+/** Groups as `group()` stores them; anything else found in storage is ignored. */
+function storedGroups(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value);
+  if (entries.length === 0 || entries.some(([, v]) => typeof v !== 'string')) return undefined;
+  return value as Record<string, string>;
 }
 
 function doNotTrack(): boolean {
@@ -64,73 +93,124 @@ export class Client implements Ctx {
   readonly config: ResolvedConfig;
   readonly interactive: string;
   readonly activity: Activity & { dispose(): void };
-  lastClick: LastClick | null = null;
 
   private readonly store: KeyValueStore;
-  private readonly batcher: Batcher;
+  private readonly batcher = new Batcher();
   private readonly sessions: Sessions;
-  private readonly transport: Transport;
+  private readonly delivery: Delivery;
   private readonly hooks: PageHooks[] = [];
-  private readonly described = new WeakMap<Element, Described & { route: string }>();
+  private readonly described = new WeakMap<Element, Described>();
   private teardowns: Array<() => void> = [];
   private running = false;
+  /** cancels a start deferred until a prerendered page is shown */
+  private deferred: (() => void) | null = null;
+  private lastClick: Click | null = null;
   private anonId: string;
   private userId: string | undefined;
   private groups: Record<string, string> | undefined;
   private sessionId = '';
   private page: PageInfo | null = null;
   private pageSeq = 0;
+  /** set while the page reports itself (end, hidden): see `emit` */
+  private reporting = false;
   private routeOverride: { path: string; route: string } | null = null;
-  private flushTimer: ReturnType<typeof setTimeout> | null = null;
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
-  private retryAttempt = 0;
-  private flushedOnce = false;
-  private liveUntil = 0;
 
-  constructor(config: ClickloreConfig) {
+  /** `transport` replaces the network (tests); by default batches go to the configured host. */
+  constructor(config: ClickloreConfig, transport?: Transport) {
     this.config = resolveConfig(config);
     this.interactive = interactiveSelector(this.config.trackAttribute);
     this.store = createStore(this.config.storagePrefix);
-    this.batcher = new Batcher(this.store);
     this.sessions = new Sessions(this.store, this.config.sessionTimeoutMs);
-    // Capture the page's fetch before network instrumentation wraps it.
-    this.transport = createTransport(this.config.endpoint, window.fetch.bind(window));
+    this.delivery = new Delivery(
+      this.batcher,
+      // Capture the page's fetch before network instrumentation wraps it.
+      transport ?? createTransport(this.config.endpoint, window.fetch.bind(window)),
+      new RetryStore(this.store),
+      () => ({
+        anonId: this.anonId,
+        sessionId: this.sessionId,
+        userId: this.userId,
+        groups: this.groups,
+      }),
+      this.config,
+    );
     this.activity = createActivity(document);
+    // Stored ids are only read here: nothing is written before capture is allowed.
     const storedAnon = this.store.get('a');
-    this.anonId = isUuid(storedAnon) ? storedAnon : this.newAnonId();
-    this.userId = this.store.get('u') ?? undefined;
-    const groups = this.store.get('g');
-    this.groups = groups ? (JSON.parse(groups) as Record<string, string>) : undefined;
+    this.anonId = isUuid(storedAnon) ? storedAnon : uuidv4();
+    this.userId = truncate(this.store.get('u') ?? '', LIMITS.maxIdLength) || undefined;
+    this.groups = storedGroups(readJson(this.store, 'g'));
   }
 
   // ------------------------------------------------------------------ lifecycle
 
   start(): void {
-    if (this.running || !this.allowed()) return;
+    if (this.running || this.deferred || !this.allowed()) return;
+    if ((document as Document & { prerendering?: boolean }).prerendering) {
+      // A prerendered page may never be shown: start when (if) the user actually navigates to it.
+      const go = () => {
+        this.deferred = null;
+        this.start();
+      };
+      document.addEventListener('prerenderingchange', go, { once: true });
+      this.deferred = () => document.removeEventListener('prerenderingchange', go);
+      return;
+    }
     this.running = true;
+    this.persistIds();
+    this.delivery.start();
     const c = this.config.capture;
     const modules: Module[] = [];
     if (c.pages) modules.push(pages({ navigate: (r) => this.navigate(r) }));
     if (c.clicks) modules.push(clicks);
     if (c.impressions) modules.push(impressions);
-    if (c.forms) modules.push(forms, fieldValues);
+    if (c.forms) modules.push(forms);
+    // Governed by `captureInputValues` and per-field `data-cl-capture`, not by `capture.forms`.
+    modules.push(fieldValues);
     if (c.errors) modules.push(errors);
     if (c.network) modules.push(network);
     if (c.slowInteractions) modules.push(slowInteractions);
     if (c.copy) modules.push(copy);
     for (const m of modules) this.teardowns.push(m(this));
+    this.teardowns.push(
+      listen(document, 'visibilitychange', () => {
+        if (document.visibilityState !== 'hidden') return;
+        this.report((h, page) => h.hidden?.(page));
+        this.flush('unload');
+      }),
+      listen(window, 'pagehide', () => {
+        this.navigate('unload');
+        this.flush('unload');
+      }),
+      listen(window, 'pageshow', (e) => {
+        if (e.persisted) this.navigate('restore');
+      }),
+    );
     this.beginPage();
-    if (this.batcher.pendingRetries > 0) this.scheduleRetry(0);
   }
 
   stop(): void {
-    if (!this.running) return;
-    if (this.page) this.endPage();
-    this.flush('normal');
+    if (this.running) {
+      this.endPage('unload');
+      // Teardowns may still emit (e.g. a rage burst in progress): before the final flush.
+      this.teardown();
+      this.flush('normal');
+    }
+    this.halt();
+  }
+
+  private halt(): void {
+    this.running = false;
+    this.delivery.stop();
+    this.deferred?.();
+    this.deferred = null;
+  }
+
+  private teardown(): void {
     for (const t of this.teardowns.splice(0)) t();
     this.hooks.length = 0;
     this.activity.dispose();
-    this.running = false;
+    this.page = null;
   }
 
   private allowed(): boolean {
@@ -145,11 +225,17 @@ export class Client implements Ctx {
     this.start();
   }
 
+  /** Stops capture and forgets the visitor locally: nothing still queued or stored is sent. */
   optOut(): void {
     this.store.set('c', 'out');
-    this.batcher.clear();
-    this.batcher.takeRetries();
-    this.stop();
+    // Halt first: whatever the teardowns emit is dropped, and no page end or final flush runs.
+    this.halt();
+    this.teardown();
+    this.delivery.discard();
+    for (const key of VISITOR_KEYS) this.store.remove(key);
+    this.sessions.clear();
+    this.sessionId = '';
+    this.anonId = uuidv4();
   }
 
   // ------------------------------------------------------------------ identity
@@ -158,12 +244,13 @@ export class Client implements Ctx {
     const id = truncate(String(userId), LIMITS.maxIdLength);
     if (!id) return;
     if (id !== this.userId) {
-      // Events captured so far belong to the previous identity.
+      // Events captured so far belong to the previous identity, and so do unsent traits.
       this.flush('normal');
+      this.batcher.setTraits(undefined);
       this.userId = id;
-      this.store.set('u', id);
+      this.persistIds();
     }
-    if (traits) this.batcher.setTraits(sanitizeProps(traits));
+    if (traits) this.batcher.setTraits(sanitizeProps(traits, false));
     this.emit({ t: 'id' });
   }
 
@@ -173,31 +260,39 @@ export class Client implements Ctx {
       ...this.groups,
       [truncate(type, LIMITS.maxNameLength)]: truncate(String(id), LIMITS.maxIdLength),
     };
-    this.store.set('g', JSON.stringify(this.groups));
+    this.persistIds();
   }
 
+  /** Forgets the user (logout): new anonymous id and a new session, starting on this page. */
   reset(): void {
     this.flush('normal');
+    this.batcher.setTraits(undefined);
     this.userId = undefined;
     this.groups = undefined;
-    this.store.remove('u');
-    this.store.remove('g');
-    this.anonId = this.newAnonId();
-    this.sessionId = this.sessions.start(Date.now());
+    this.anonId = uuidv4();
+    this.persistIds();
+    this.sessions.clear();
+    this.sessionId = '';
+    if (this.page) this.emit(this.pageview(this.page));
   }
 
   get anonymousId(): string {
     return this.anonId;
   }
 
-  get currentSessionId(): string {
-    return this.sessionId || this.sessions.current(Date.now()).id;
+  /** The session of the last event; null before capture starts (this never starts a session). */
+  get currentSessionId(): string | null {
+    return this.sessionId || null;
   }
 
-  private newAnonId(): string {
-    const id = uuidv4();
-    this.store.set('a', id);
-    return id;
+  /** Ids stay in memory until capture is allowed; from then on storage mirrors them. */
+  private persistIds(): void {
+    if (!this.running) return;
+    this.store.set('a', this.anonId);
+    if (this.userId) this.store.set('u', this.userId);
+    else this.store.remove('u');
+    if (this.groups) this.store.set('g', JSON.stringify(this.groups));
+    else this.store.remove('g');
   }
 
   // ------------------------------------------------------------------ events
@@ -205,40 +300,53 @@ export class Client implements Ctx {
   track(name: string, props?: Record<string, unknown>): void {
     const n = clean(name, LIMITS.maxNameLength);
     if (!n) return;
-    const pr = sanitizeProps(props);
+    const pr = sanitizeProps(props, true);
     this.emit(Object.keys(pr).length > 0 ? { t: 'cu', n, pr } : { t: 'cu', n });
   }
 
   emit(input: EventInput): void {
     if (!this.running) return;
     const now = Date.now();
-    const session = this.sessions.current(now);
-    if (session.id !== this.sessionId) {
+    // What a page reports about itself belongs to its session, even if that expired meanwhile:
+    // closing a tab left idle is not a new visit.
+    const session = this.reporting && this.sessionId ? null : this.sessions.current(now);
+    if (session && session.id !== this.sessionId) {
+      // Events queued so far belong to the previous session.
       if (this.sessionId) this.flush('normal');
       this.sessionId = session.id;
-      if (session.isNew) this.push(this.sessionStart(now));
+      if (session.isNew) {
+        this.push(this.stamp(this.sessionStart(), now));
+        // A session that starts mid-page (timeout, reset) opens with the page it starts on.
+        if (input.t !== 'pv' && this.page) this.push(this.stamp(this.pageview(this.page), now));
+      }
     }
-    this.push({ ...input, ts: now, p: this.currentRoute() } as WireEvent);
+    this.push(this.stamp(input, now));
+  }
+
+  private stamp(input: EventInput, ts: number): WireEvent {
+    return { ...input, ts, p: this.currentRoute() } as WireEvent;
   }
 
   private push(event: WireEvent): void {
     if (this.config.debug) console.debug('[clicklore]', event.t, event);
     this.batcher.push(event, this.page?.seq ?? this.pageSeq);
-    if (this.batcher.size >= this.config.flushAt) queueMicrotask(() => this.flush('normal'));
-    else this.scheduleFlush();
+    this.delivery.queued();
   }
 
-  private sessionStart(now: number): WireEvent {
+  private pageview(page: PageInfo): EventInput {
+    const title = clean(document.title, LIMITS.maxNameLength);
+    return title ? { t: 'pv', pa: page.path, ti: title } : { t: 'pv', pa: page.path };
+  }
+
+  private sessionStart(): EventInput {
     const params = new URLSearchParams(location.search);
     const utm: Record<string, string> = {};
     for (const [k, v] of params) {
       if (k.startsWith('utm_') && v)
         utm[truncate(k.slice(4), LIMITS.maxNameLength)] = truncate(v, 200);
     }
-    const event: WireEvent = {
+    const event: EventInput = {
       t: 'ss',
-      ts: now,
-      p: this.currentRoute(),
       sw: window.screen?.width ?? 0,
       sh: window.screen?.height ?? 0,
       lang: navigator.language,
@@ -262,25 +370,35 @@ export class Client implements Ctx {
   }
 
   ref(el: Element): ElementRef {
+    const { trackAttribute, maskAllText } = this.config;
     const route = this.currentRoute();
+    const kind = kindOf(el);
+    const label = labelOf(el, kind, maskAllText);
+    // Frameworks reuse DOM nodes for different elements (`cond ? <A/> : <B/>`, changing
+    // `data-track`), so a cached description only holds while its inputs are unchanged.
+    const inputs = `${kind}|${el.getAttribute(ANNOTATION_ATTR)}|${el.getAttribute(trackAttribute)}`;
     let d = this.described.get(el);
-    // Fallback identities depend on the route; annotated/tracked ones don't.
-    const stable = d !== undefined && (d.def.s !== undefined || d.def.tr !== undefined);
-    if (!d || (!stable && d.route !== route)) {
-      d = { ...describe(el, this.describeOptions(route)), route };
+    if (
+      !d ||
+      d.inputs !== inputs ||
+      (isFallback(d.def) && (d.route !== route || label !== (d.def.l ?? '')))
+    ) {
+      d = { def: describe(el, { route, trackAttr: trackAttribute, maskAllText }), inputs, route };
       this.described.set(el, d);
-      this.batcher.define(d.def);
-      return { el: d.def.id };
     }
     this.batcher.define(d.def);
-    if (!stable) return { el: d.def.id };
-    // Stable identities survive caption changes; the current caption travels as a variant.
-    const label = labelOf(el, d.def.k, this.config.maskAllText);
-    return label && label !== d.def.l ? { el: d.def.id, lb: label } : { el: d.def.id };
+    // Annotated and tracked identities survive caption changes; the caption travels as a variant.
+    const variant = !isFallback(d.def) && label && label !== d.def.l;
+    return variant ? { el: d.def.id, lb: label } : { el: d.def.id };
   }
 
-  private describeOptions(route: string) {
-    return { route, trackAttr: this.config.trackAttribute, maskAllText: this.config.maskAllText };
+  markClick(ref: ElementRef): void {
+    this.lastClick = { time: Date.now(), ref, errored: false, failures: 0 };
+  }
+
+  recentClick(windowMs: number): Click | null {
+    const click = this.lastClick;
+    return click && Date.now() - click.time <= windowMs ? click : null;
   }
 
   // ------------------------------------------------------------------ pages & routes
@@ -307,9 +425,13 @@ export class Client implements Ctx {
   setRoute(template: string): void {
     const route = truncate(template, LIMITS.maxRouteLength);
     this.routeOverride = { path: location.pathname, route };
-    if (this.page && this.page.path === location.pathname && this.page.route !== route) {
-      this.page.route = route;
-      this.batcher.rewriteRoute(this.page.seq, route);
+    const page = this.page;
+    if (page && page.path === location.pathname && page.route !== route) {
+      page.route = route;
+      this.batcher.rewriteRoute(page.seq, route);
+      // Cached fallback identities include the route and re-resolve on next use; modules that
+      // hold ids for later (impressions) refresh theirs.
+      for (const h of this.hooks) h.route?.(page);
     }
   }
 
@@ -320,83 +442,38 @@ export class Client implements Ctx {
       return;
     }
     if (reason !== 'unload' && this.page?.path === location.pathname) return;
-    if (this.page) this.endPage();
+    this.endPage(reason);
     if (reason !== 'unload') this.beginPage();
   }
 
   private beginPage(): void {
-    const path = location.pathname;
-    this.page = { seq: ++this.pageSeq, route: this.route(), path, start: Date.now() };
-    const title = clean(document.title, LIMITS.maxNameLength);
-    this.emit(title ? { t: 'pv', pa: path, ti: title } : { t: 'pv', pa: path });
+    this.page = {
+      seq: ++this.pageSeq,
+      route: this.route(),
+      path: location.pathname,
+      start: Date.now(),
+    };
+    this.emit(this.pageview(this.page));
     for (const h of this.hooks) h.start?.(this.page);
   }
 
-  private endPage(): void {
+  private endPage(reason: NavReason): void {
+    this.report((h, page) => h.end?.(page, reason));
+    this.page = null;
+  }
+
+  /** Runs hooks in which the current page reports on itself (end, hidden). */
+  private report(run: (hooks: PageHooks, page: PageInfo) => void): void {
     const page = this.page;
     if (!page) return;
-    for (const h of this.hooks) h.end?.(page);
-    this.page = null;
+    this.reporting = true;
+    for (const h of this.hooks) run(h, page);
+    this.reporting = false;
   }
 
   // ------------------------------------------------------------------ delivery
 
-  private scheduleFlush(): void {
-    if (this.flushTimer !== null) return;
-    this.flushTimer = setTimeout(() => this.flush('normal'), this.flushDelay());
-  }
-
-  private flushDelay(): number {
-    if (Date.now() < this.liveUntil) return Math.min(LIVE_FLUSH_MS, this.config.flushIntervalMs);
-    if (!this.flushedOnce) return Math.min(FIRST_FLUSH_MS, this.config.flushIntervalMs);
-    return this.config.flushIntervalMs;
-  }
-
-  flush(mode: 'normal' | 'unload'): void {
-    if (this.flushTimer !== null) {
-      clearTimeout(this.flushTimer);
-      this.flushTimer = null;
-    }
-    for (;;) {
-      const batch = this.batcher.take({
-        anonId: this.anonId,
-        sessionId: this.sessionId || this.sessions.current(Date.now()).id,
-        userId: this.userId,
-        groups: this.groups,
-      });
-      if (!batch) return;
-      if (mode === 'unload') {
-        if (!this.transport.beacon(batch)) this.batcher.saveForRetry(batch, 0);
-      } else {
-        this.flushedOnce = true;
-        void this.transport.send(batch).then(({ result, live }) => {
-          if (live) this.liveUntil = Date.now() + LIVE_WINDOW_MS;
-          if (result !== 'retry') return;
-          this.batcher.saveForRetry(batch, 1);
-          this.scheduleRetry();
-        });
-      }
-    }
-  }
-
-  private scheduleRetry(delay = RETRY_BASE_MS * 2 ** Math.min(this.retryAttempt, 5)): void {
-    if (this.retryTimer !== null) return;
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null;
-      void this.retry();
-    }, delay);
-  }
-
-  private async retry(): Promise<void> {
-    let failed = false;
-    for (const stored of this.batcher.takeRetries()) {
-      const { result } = await this.transport.send(stored.batch);
-      if (result === 'retry') {
-        failed = true;
-        this.batcher.saveForRetry(stored.batch, stored.attempts + 1);
-      }
-    }
-    this.retryAttempt = failed ? this.retryAttempt + 1 : 0;
-    if (failed) this.scheduleRetry();
+  flush(mode: FlushMode): void {
+    this.delivery.flush(mode);
   }
 }

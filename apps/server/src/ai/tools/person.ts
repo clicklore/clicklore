@@ -1,12 +1,11 @@
 import type { TrailEvent } from '@clicklore/protocol/api';
 import { HttpError } from '../../http/errors';
+import { UUID } from '../../lib/uuid';
 import { parseRange } from '../../queries/range';
 import { queryPersonDetail, querySession } from '../../queries/sessions';
 import { cut } from './resolve';
 import { compactTraits } from './search';
 import { defineTool, ToolInputError } from './types';
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const getPerson = defineTool<{ personId: string }>({
   name: 'get_person',

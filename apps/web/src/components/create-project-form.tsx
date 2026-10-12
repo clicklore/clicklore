@@ -1,12 +1,13 @@
 'use client';
 
-import type { Project } from '@clicklore/protocol/api';
+import type { CreateProjectRequest, Project } from '@clicklore/protocol/api';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { ClientApiError, clientApi } from '@/lib/client-api';
+import { ApiRequestError } from '@/lib/api-error';
+import { clientApi } from '@/lib/client-api';
 
 export function CreateProjectForm({ onCreated }: { onCreated?: () => void }) {
   const router = useRouter();
@@ -20,12 +21,13 @@ export function CreateProjectForm({ onCreated }: { onCreated?: () => void }) {
     setPending(true);
     setError(null);
     try {
-      const project = await clientApi<Project>('/api/projects', { body: { name } });
+      const body: CreateProjectRequest = { name };
+      const project = await clientApi<Project>('/api/projects', { body });
       onCreated?.();
       router.push(`/p/${project.id}/settings`);
       router.refresh();
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : 'Could not create the project.');
+      setError(err instanceof ApiRequestError ? err.message : 'Could not create the project.');
       setPending(false);
     }
   }

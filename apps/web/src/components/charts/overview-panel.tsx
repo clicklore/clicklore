@@ -38,7 +38,8 @@ export function OverviewPanel({
 
   return (
     <section className="overflow-hidden rounded-lg border bg-card">
-      <div role="tablist" aria-label="Metric" className="grid grid-cols-2 border-b lg:grid-cols-4">
+      <fieldset className="grid min-w-0 grid-cols-2 border-b lg:grid-cols-4">
+        <legend className="sr-only">Chart metric</legend>
         {METRICS.map((m, i) => {
           const kpi = kpis[m.key];
           const selected = m.key === metric;
@@ -46,8 +47,7 @@ export function OverviewPanel({
             <button
               key={m.key}
               type="button"
-              role="tab"
-              aria-selected={selected}
+              aria-pressed={selected}
               onClick={() => setMetric(m.key)}
               className={cn(
                 'relative px-4 py-3.5 text-left transition-colors hover:bg-muted/40 focus-visible:bg-muted/50 focus-visible:outline-none',
@@ -76,7 +76,7 @@ export function OverviewPanel({
             </button>
           );
         })}
-      </div>
+      </fieldset>
       <div className="h-64 px-2 pt-4 pb-2">
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={series} margin={{ top: 4, right: 12, left: 0, bottom: 0 }}>

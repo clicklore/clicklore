@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint, typecheck, build, unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec biome ci .
+      - run: pnpm typecheck
+      # includes the SDK bundle size budget
+      - run: pnpm build
+      - run: pnpm test
+
+  integration:
+    name: Integration and end-to-end
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.3
+        ports: ['7812:8123']
+        env:
+          CLICKHOUSE_DB: clicklore
+          CLICKHOUSE_USER: clicklore
+          CLICKHOUSE_PASSWORD: clicklore
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+        options: >-
+          --ulimit nofile=262144:262144
+          --health-cmd "clickhouse-client --user clicklore --password clicklore --query 'SELECT 1'"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      postgres:
+        image: postgres:18-alpine
+        ports: ['7543:5432']
+        env:
+          POSTGRES_DB: clicklore
+          POSTGRES_USER: clicklore
+          POSTGRES_PASSWORD: clicklore
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U clicklore -d clicklore"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Wait for ClickHouse (the health check can pass on its first-run init server)
+        run: curl -sf --retry 30 --retry-all-errors --retry-delay 1 'http://127.0.0.1:7812/ping'
+      - run: pnpm test:int
+      - run: pnpm --filter @clicklore/e2e exec playwright install --with-deps chromium
+      - run: pnpm test:e2e
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          retention-days: 7

@@ -49,6 +49,7 @@ export const listRoutes = defineTool<WindowArgs & { limit?: number }>({
        ORDER BY n_views DESC
        LIMIT {limit:UInt32}`,
       { project: ctx.projectId, ...windowParams(window), limit: args.limit ?? 25 },
+      ctx.query,
     );
     return {
       label: `Pages · ${window.label}`,

@@ -17,12 +17,6 @@ export interface Session {
   expiresAt: Date;
 }
 
-export interface SessionUser {
-  user: User;
-  /** set when the sliding expiry was extended and the cookie should be re-issued */
-  renewed: Session | null;
-}
-
 const PURGE_INTERVAL_MS = 60 * 60 * 1000;
 
 export class AuthService {
@@ -101,7 +95,11 @@ export class AuthService {
     return { token, expiresAt };
   }
 
-  async resolveSession(token: string): Promise<SessionUser | null> {
+  /**
+   * The signed-in user for a session token, or null. Extends the sliding expiry (server-side only,
+   * the cookie outlives it) at most once per `SESSION_REFRESH_MS`.
+   */
+  async resolveSession(token: string): Promise<User | null> {
     const tokenHash = hashToken(token);
     const now = new Date();
     const [row] = await this.db
@@ -123,16 +121,13 @@ export class AuthService {
       return null;
     }
 
-    let renewed: Session | null = null;
     if (now.getTime() - row.lastSeenAt.getTime() > SESSION_REFRESH_MS) {
-      const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
       await this.db
         .update(authSessions)
-        .set({ expiresAt, lastSeenAt: now })
+        .set({ expiresAt: new Date(now.getTime() + SESSION_TTL_MS), lastSeenAt: now })
         .where(eq(authSessions.tokenHash, tokenHash));
-      renewed = { token, expiresAt };
     }
-    return { user: { id: row.id, email: row.email, name: row.name }, renewed };
+    return { id: row.id, email: row.email, name: row.name };
   }
 
   /** Deletes expired sessions in the background, at most once per hour per process. */

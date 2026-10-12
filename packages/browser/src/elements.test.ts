@@ -58,22 +58,34 @@ describe('describe', () => {
       <input id="ph" placeholder="Search projects" value="secret">
       <button id="icon"><svg aria-label="Close dialog"></svg></button>
       <button id="aria" aria-label="Delete project">🗑</button>`);
-    expect(describeEl(q('#save'), opts).def.l).toBe('Save changes');
-    expect(describeEl(q('#email'), opts).def.l).toBe('Work email');
-    expect(describeEl(q('#ph'), opts).def.l).toBe('Search projects');
-    expect(describeEl(q('#icon'), opts).def.l).toBe('Close dialog');
-    expect(describeEl(q('#aria'), opts).def.l).toBe('Delete project');
+    expect(describeEl(q('#save'), opts).l).toBe('Save changes');
+    expect(describeEl(q('#email'), opts).l).toBe('Work email');
+    expect(describeEl(q('#ph'), opts).l).toBe('Search projects');
+    expect(describeEl(q('#icon'), opts).l).toBe('Close dialog');
+    expect(describeEl(q('#aria'), opts).l).toBe('Delete project');
+  });
+
+  it('never takes the text of rich-text editors as their label (it is what the user typed)', () => {
+    html(`
+      <div id="ce" contenteditable="true" data-cl="*Editor src/Editor.tsx:5">Dear Jane, my PIN</div>
+      <div id="tb" role="textbox" data-cl="*Notes src/Notes.tsx:8">private notes</div>
+      <div id="ph" contenteditable="true" aria-placeholder="Write a comment">typed text</div>
+      <div id="named" contenteditable="true" aria-label="Message body">typed text</div>`);
+    expect(describeEl(q('#ce'), opts).l).toBeUndefined();
+    expect(describeEl(q('#tb'), opts).l).toBeUndefined();
+    expect(describeEl(q('#ph'), opts).l).toBe('Write a comment');
+    expect(describeEl(q('#named'), opts).l).toBe('Message body');
   });
 
   it('does not capture long content as a label', () => {
     html(`<div id="card" data-cl="*Card src/Card.tsx:3">${'lorem ipsum '.repeat(40)}</div>`);
-    expect(describeEl(q('#card'), opts).def.l).toBeUndefined();
+    expect(describeEl(q('#card'), opts).l).toBeUndefined();
   });
 
   it('honours masking', () => {
     html(`<div data-cl-mask><button id="b">Pay jane</button></div><button id="c">Visible</button>`);
-    expect(describeEl(q('#b'), opts).def.l).toBeUndefined();
-    expect(describeEl(q('#c'), { ...opts, maskAllText: true }).def.l).toBeUndefined();
+    expect(describeEl(q('#b'), opts).l).toBeUndefined();
+    expect(describeEl(q('#c'), { ...opts, maskAllText: true }).l).toBeUndefined();
   });
 
   it('uses annotation and track identities independent of label and route', () => {
@@ -81,31 +93,42 @@ describe('describe', () => {
       <button id="a1" data-cl="*Row src/Row.tsx:9">Open Alpha</button>
       <button id="a2" data-cl="*Row src/Row.tsx:9">Open Beta</button>
       <button id="t" data-track="export-csv">Export</button>`);
-    const a1 = describeEl(q('#a1'), opts).def;
-    const a2 = describeEl(q('#a2'), { ...opts, route: '/other' }).def;
+    const a1 = describeEl(q('#a1'), opts);
+    const a2 = describeEl(q('#a2'), { ...opts, route: '/other' });
     expect(a1.id).toBe(a2.id);
     expect(a1).toMatchObject({ k: 'button', c: 'Row', s: 'src/Row.tsx:9' });
     expect(a1.sel).toBeUndefined();
-    const t = describeEl(q('#t'), opts).def;
+    const t = describeEl(q('#t'), opts);
     expect(t.tr).toBe('export-csv');
+  });
+
+  it('keeps annotated identities across line moves when the annotation has a signature', () => {
+    html(`
+      <button id="a" data-cl="*Toolbar src/Toolbar.tsx:10 #k3">Save</button>
+      <button id="b" data-cl="*Toolbar src/Toolbar.tsx:42 #k3">Save</button>
+      <button id="c" data-cl="*Toolbar src/Toolbar.tsx:42 #z9">Save</button>`);
+    const a = describeEl(q('#a'), opts);
+    expect(a).toMatchObject({ c: 'Toolbar', s: 'src/Toolbar.tsx:10' });
+    expect(describeEl(q('#b'), opts).id).toBe(a.id);
+    expect(describeEl(q('#c'), opts).id).not.toBe(a.id);
   });
 
   it('falls back to route + label + stable selector', () => {
     html(`<form id="login"><button name="go">Sign in</button></form>`);
-    const def = describeEl(q('button'), opts).def;
+    const def = describeEl(q('button'), opts);
     expect(def.sel).toBe('form#login>button[name="go"]');
-    expect(describeEl(q('button'), { ...opts, route: '/x' }).def.id).not.toBe(def.id);
+    expect(describeEl(q('button'), { ...opts, route: '/x' }).id).not.toBe(def.id);
   });
 
   it('keeps one identity for app chrome across routes', () => {
     html(
       `<header><button id="menu">Account</button></header><main><button id="m">Save</button></main>`,
     );
-    expect(describeEl(q('#menu'), opts).def.id).toBe(
-      describeEl(q('#menu'), { ...opts, route: '/other' }).def.id,
+    expect(describeEl(q('#menu'), opts).id).toBe(
+      describeEl(q('#menu'), { ...opts, route: '/other' }).id,
     );
-    expect(describeEl(q('#m'), opts).def.id).not.toBe(
-      describeEl(q('#m'), { ...opts, route: '/other' }).def.id,
+    expect(describeEl(q('#m'), opts).id).not.toBe(
+      describeEl(q('#m'), { ...opts, route: '/other' }).id,
     );
   });
 
@@ -113,8 +136,8 @@ describe('describe', () => {
     html(
       `<a id="l" href="/projects/123?tab=1">Project</a><a id="e" href="https://docs.example.com/guide">Docs</a>`,
     );
-    expect(describeEl(q('#l'), opts).def.h).toBe('/projects/:id');
-    expect(describeEl(q('#e'), opts).def.h).toBe('docs.example.com/guide');
+    expect(describeEl(q('#l'), opts).h).toBe('/projects/:id');
+    expect(describeEl(q('#e'), opts).h).toBe('docs.example.com/guide');
   });
 });
 
@@ -127,7 +150,30 @@ describe('stableSelector', () => {
   });
 });
 
+describe('stableSelector values', () => {
+  it('skips generated test ids and names, and truncates long ones', () => {
+    html(
+      `<form data-testid="checkout"><div data-testid="row-48213"><input name="item_99812"></div></form>`,
+    );
+    expect(stableSelector(q('input'))).toBe('form[data-testid="checkout"]>div>input[type=text]');
+    const long = `field_${'x'.repeat(80)}`;
+    html(`<section id="s"><input name="${long}"></section>`);
+    expect(stableSelector(q('input'))).toBe(`section#s>input[name="${long.slice(0, 40)}"]`);
+  });
+});
+
 describe('resolveTarget', () => {
+  it('ignores clicks on a label with a control (the control gets its own click)', () => {
+    html(`
+      <label id="l" for="agree"><span id="t">I agree</span></label><input id="agree" type="checkbox">
+      <label id="wrap" style="cursor: pointer"><span id="w">Remember me</span><input id="cb" type="checkbox"></label>
+      <label id="plain"><button id="b">Help</button></label>`);
+    expect(resolveTarget(pathOf(q('#t')), selector)).toBeNull();
+    expect(resolveTarget(pathOf(q('#w')), selector)).toBeNull();
+    expect(resolveTarget(pathOf(q('#cb')), selector)).toBe(q('#cb'));
+    expect(resolveTarget(pathOf(q('#b')), selector)).toBe(q('#b'));
+  });
+
   it('climbs to the nearest interactive ancestor', () => {
     html(`<button id="b"><span><svg id="icon"></svg></span></button>`);
     expect(resolveTarget(pathOf(q('#icon')), selector)).toBe(q('#b'));
@@ -142,7 +188,7 @@ describe('resolveTarget', () => {
     html(`<span id="fake" style="cursor: pointer">Watch demo</span>`);
     const target = resolveTarget(pathOf(q('#fake')), selector)!;
     expect(target).toBe(q('#fake'));
-    expect(describeEl(target, opts).def).toMatchObject({ k: 'button', l: 'Watch demo' });
+    expect(describeEl(target, opts)).toMatchObject({ k: 'button', l: 'Watch demo' });
   });
 
   it('returns null for plain content', () => {

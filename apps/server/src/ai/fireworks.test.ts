@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Secret } from '../lib/secret';
-import { AiError, FireworksClient, ToolCallAssembler } from './fireworks';
+import { FireworksClient, ToolCallAssembler } from './fireworks';
+import { AiError } from './model';
 import { costUsd } from './pricing';
 
 const MODEL = 'accounts/fireworks/models/deepseek-v4p1-flash';
@@ -92,13 +93,30 @@ describe('FireworksClient', () => {
     });
     await c.chat({ messages: [], maxTokens: 10 });
     expect(fetchImpl).toHaveBeenCalledTimes(3);
-    expect(sleep).toHaveBeenNthCalledWith(1, 2000);
+    expect(sleep).toHaveBeenNthCalledWith(1, 2000, expect.any(AbortSignal));
 
     const bad = client(async () => json({ error: 'bad' }, 400));
     await expect(bad.chat({ messages: [], maxTokens: 10 })).rejects.toMatchObject({
       code: 'upstream',
       status: 400,
     });
+  });
+
+  it('stops waiting between retries when the call is cancelled', async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn<typeof fetch>(async () => json({}, 503, { 'retry-after': '10' }));
+    const c = new FireworksClient({
+      apiKey: new Secret('k'),
+      baseUrl: 'https://x',
+      model: MODEL,
+      fetchImpl,
+    });
+    const started = performance.now();
+    const call = c.chat({ messages: [], maxTokens: 10, signal: controller.signal });
+    setTimeout(() => controller.abort(), 20);
+    await expect(call).rejects.toMatchObject({ code: 'aborted' });
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it('never puts the API key in errors', async () => {

@@ -6,9 +6,11 @@ import type {
   AssistantThreadsResponse,
 } from '@clicklore/protocol/api';
 import { Maximize2, Plus, Sparkles, X } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
+import { useShortcutHint } from '@/components/shell/shortcut';
 import { Button } from '@/components/ui/button';
 import {
   Sheet,
@@ -21,7 +23,12 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { clientApi } from '@/lib/client-api';
 import { cn } from '@/lib/utils';
 import { AiDisabled } from './ai-disabled';
-import { AssistantChat } from './chat';
+
+/** The chat (with the markdown renderer) is only downloaded once the panel is first opened. */
+const AssistantChat = dynamic(() => import('./chat').then((m) => m.AssistantChat), {
+  ssr: false,
+  loading: () => <ChatLoading />,
+});
 
 /** Next's dev indicator sits bottom-right in development; keep clear of it. */
 const DEV = process.env.NODE_ENV === 'development';
@@ -30,13 +37,19 @@ type Load = { state: 'loading' } | { state: 'ready'; status: AiStatusResponse | 
 
 export const ASK_WIDGET_TOGGLE = 'clicklore:toggle-ask';
 
-/** Floating "Ask AI" button + slide-over chat on every project page except the full Ask page. ⌘J toggles. */
+/**
+ * Floating "Ask AI" button + slide-over chat on every project page except the full Ask page.
+ * ⌘J / Ctrl+J toggles.
+ */
 export function AskWidget({ projectId }: { projectId: number }) {
   const pathname = usePathname();
   const onAskPage = pathname === `/p/${projectId}/ask`;
   const [open, setOpen] = useState(false);
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [threadId, setThreadId] = useState<string | null>(null);
+  /** bumped by "New chat" so the conversation always starts over */
+  const [chatKey, setChatKey] = useState(0);
+  const hint = useShortcutHint('J');
 
   useEffect(() => {
     if (onAskPage) return;
@@ -75,6 +88,10 @@ export function AskWidget({ projectId }: { projectId: number }) {
   }, [open, load.state, projectId]);
 
   const onThread = useCallback((thread: AssistantThread) => setThreadId(thread.id), []);
+  const onThreadDiscarded = useCallback(
+    (id: string) => setThreadId((current) => (current === id ? null : current)),
+    [],
+  );
 
   if (onAskPage) return null;
 
@@ -85,7 +102,8 @@ export function AskWidget({ projectId }: { projectId: number }) {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        aria-label="Ask AI (⌘J)"
+        aria-label="Ask AI"
+        aria-keyshortcuts="Meta+J Control+J"
         className={cn(
           'fixed bottom-5 z-40 inline-flex h-9 items-center gap-2 rounded-full border bg-card pr-3 pl-2.5 text-[13px] font-medium shadow-md transition-all hover:border-ember/50 hover:shadow-lg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
           DEV ? 'right-[4.5rem]' : 'right-5',
@@ -97,7 +115,7 @@ export function AskWidget({ projectId }: { projectId: number }) {
         </span>
         Ask AI
         <kbd className="hidden rounded border bg-background px-1 font-mono text-[10px] text-muted-foreground sm:inline">
-          ⌘J
+          {hint}
         </kbd>
       </button>
 
@@ -120,7 +138,10 @@ export function AskWidget({ projectId }: { projectId: number }) {
               <Button
                 variant="ghost"
                 size="icon-xs"
-                onClick={() => setThreadId(null)}
+                onClick={() => {
+                  setThreadId(null);
+                  setChatKey((k) => k + 1);
+                }}
                 aria-label="New chat"
                 title="New chat"
               >
@@ -144,27 +165,38 @@ export function AskWidget({ projectId }: { projectId: number }) {
           </header>
           <div className="min-h-0 flex-1">
             {load.state === 'loading' ? (
-              <div className="space-y-3 p-4">
-                <Skeleton className="h-4 w-2/3" />
-                <Skeleton className="h-4 w-1/2" />
-              </div>
+              <ChatLoading />
             ) : load.status?.enabled ? (
               <AssistantChat
-                key={projectId}
+                key={`${projectId}-${chatKey}`}
                 projectId={projectId}
                 threadId={threadId}
                 onThread={onThread}
+                onThreadDiscarded={onThreadDiscarded}
                 variant="panel"
                 autoFocus
               />
             ) : (
               <div className="p-4">
-                <AiDisabled reachable={load.status !== null} compact />
+                <AiDisabled
+                  reachable={load.status !== null}
+                  model={load.status?.model ?? null}
+                  compact
+                />
               </div>
             )}
           </div>
         </SheetContent>
       </Sheet>
     </>
+  );
+}
+
+function ChatLoading() {
+  return (
+    <div className="space-y-3 p-4">
+      <Skeleton className="h-4 w-2/3" />
+      <Skeleton className="h-4 w-1/2" />
+    </div>
   );
 }

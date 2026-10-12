@@ -4,19 +4,40 @@ import type { ClickloreConfig } from './config';
 export type { CaptureOptions, ClickloreConfig } from './config';
 export { SDK_VERSION } from './config';
 
+/**
+ * Page-wide slot claimed by the running copy of the SDK. A page can load two copies (script tag
+ * plus npm, or two tags); both capturing would count everything twice.
+ */
+const SLOT: unique symbol = Symbol.for('clicklore');
+type Slot = { [SLOT]?: Client };
+
 let client: Client | null = null;
+let warned = false;
 /** Calls made before `init()` (e.g. identify in a provider that renders first) are replayed. */
 const pending: Array<(c: Client) => void> = [];
 
 function withClient(fn: (c: Client) => void): void {
+  // On the server this module lives as long as the process: queueing would mix up requests.
+  if (typeof window === 'undefined') return;
   if (client) fn(client);
   else if (pending.length < 100) pending.push(fn);
 }
 
-/** Starts capturing. Safe to call during SSR (no-op) and more than once (later calls are ignored). */
+/**
+ * Starts capturing. Safe to call during SSR (no-op) and more than once (later calls are ignored).
+ * When another copy of the SDK already runs on the page, this one warns and stays inactive.
+ */
 export function init(config: ClickloreConfig): void {
   if (typeof window === 'undefined' || typeof document === 'undefined' || client) return;
+  const slot = globalThis as Slot;
+  if (slot[SLOT]) {
+    if (!warned)
+      console.warn('[clicklore] another copy of the SDK is already running; ignoring init()');
+    warned = true;
+    return;
+  }
   client = new Client(config);
+  slot[SLOT] = client;
   client.start();
   for (const fn of pending.splice(0)) fn(client);
 }
@@ -61,7 +82,10 @@ export function flush(): void {
 
 /** Stops capturing and removes all listeners and patches. */
 export function shutdown(): void {
-  client?.stop();
+  if (!client) return;
+  client.stop();
+  const slot = globalThis as Slot;
+  if (slot[SLOT] === client) delete slot[SLOT];
   client = null;
 }
 
@@ -72,3 +96,23 @@ export function getAnonymousId(): string | null {
 export function getSessionId(): string | null {
   return client?.currentSessionId ?? null;
 }
+
+/**
+ * The public API as one object: what framework adapters hand out (e.g. `useClicklore()`), so
+ * every adapter exposes the same functions.
+ */
+export const clicklore = {
+  track,
+  identify,
+  group,
+  reset,
+  setRoute,
+  optIn,
+  optOut,
+  flush,
+  shutdown,
+  getAnonymousId,
+  getSessionId,
+} as const;
+
+export type ClickloreApi = typeof clicklore;

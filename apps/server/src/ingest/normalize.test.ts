@@ -1,6 +1,6 @@
 import { type Batch, LIMITS } from '@clicklore/protocol';
 import { describe, expect, it } from 'vitest';
-import { BatchError, type IngestContext, normalizeBatch } from './normalize';
+import { BatchError, batchCost, type IngestContext, normalizeBatch } from './normalize';
 
 const NOW = Date.UTC(2026, 9, 10, 12, 0, 0);
 const ctx: IngestContext = {
@@ -327,5 +327,52 @@ describe('normalizeBatch', () => {
     expect(out.elements).toEqual([
       expect.objectContaining({ element_id: Number.parseInt('ok', 36), kind: 'other' }),
     ]);
+  });
+
+  it('rejects element id 0, which is the "no element" value', () => {
+    const out = normalizeBatch(
+      batch({
+        el: [
+          { id: '0', k: 'button', tag: 'button' },
+          { id: 'abc', k: 'button', tag: 'button' },
+        ],
+        e: [
+          { t: 'ck', ts: NOW, p: '/', el: '0' },
+          { t: 'im', ts: NOW, p: '/', els: ['0', 'abc'] },
+          { t: 'im', ts: NOW, p: '/', els: ['0'] },
+          { t: 'fb', ts: NOW, p: '/', el: 'abc', n: 2, lf: '0' },
+        ],
+      }),
+      ctx,
+    );
+    expect(out.events.map((e) => e.type)).toEqual(['impressions', 'form_abandon']);
+    expect(out.events[0]?.elements).toEqual([Number.parseInt('abc', 36)]);
+    expect(out.events[1]?.props).toEqual({});
+    expect(out.elements.map((d) => d.element_id)).toEqual([Number.parseInt('abc', 36)]);
+    expect(out.dropped).toBe(2);
+  });
+
+  it('passes a valid batch id through and rejects malformed ones', () => {
+    expect(normalizeBatch(batch({ i: 'k3j9x0a1b2c3' }), ctx).batchId).toBe('k3j9x0a1b2c3');
+    expect(normalizeBatch(batch(), ctx).batchId).toBeUndefined();
+    expect(normalizeBatch({ ...batch(), i: null }, ctx).batchId).toBeUndefined();
+    for (const bad of ['', 'short', 'UPPERCASE123', 'has space 123', 'x'.repeat(33), 42]) {
+      expect(() => normalizeBatch({ ...batch(), i: bad }, ctx)).toThrow(/`i`/);
+    }
+  });
+
+  it('charges events, element definitions and person traits against the project budget', () => {
+    const defs = Array.from({ length: 20 }, (_, n) => ({
+      id: (n + 1).toString(36),
+      k: 'button' as const,
+      tag: 'button',
+    }));
+    expect(batchCost(normalizeBatch(batch(), ctx))).toBe(1);
+    expect(batchCost(normalizeBatch(batch({ el: defs }), ctx))).toBe(21);
+    const identified = normalizeBatch(
+      batch({ u: 'u1', ut: { plan: 'pro' }, e: [{ t: 'id', ts: NOW, p: '/' }] }),
+      ctx,
+    );
+    expect(batchCost(identified)).toBe(3);
   });
 });

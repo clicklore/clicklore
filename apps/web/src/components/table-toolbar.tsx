@@ -37,16 +37,37 @@ export function TableToolbar({
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [pending, startTransition] = useTransition();
-  const [query, setQuery] = useState(searchParams.get('q') ?? '');
+  const urlQuery = searchParams.get('q') ?? '';
+  const [query, setQuery] = useState(urlQuery);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /**
+   * The params we last navigated to. The URL only catches up once a navigation commits, so a
+   * debounced search firing right after a filter change builds on this, not on a stale render.
+   */
+  const latest = useRef(new URLSearchParams(searchParams));
+  /** the `q` we sent ourselves, so its echo from the URL doesn't overwrite newer typing */
+  const sentQuery = useRef<string | null>(null);
+
+  useEffect(() => {
+    latest.current = new URLSearchParams(searchParams);
+  }, [searchParams]);
+
+  // Back/forward or a link changed `?q=`: show it, and drop a search that hasn't fired yet.
+  useEffect(() => {
+    if (urlQuery === sentQuery.current) return;
+    sentQuery.current = null;
+    if (timer.current) clearTimeout(timer.current);
+    setQuery(urlQuery);
+  }, [urlQuery]);
 
   function update(changes: Record<string, string | null>) {
-    const params = new URLSearchParams(searchParams);
+    const params = new URLSearchParams(latest.current);
     for (const [key, value] of Object.entries(changes)) {
       if (value === null || value === '') params.delete(key);
       else params.set(key, value);
     }
     params.delete('offset');
+    latest.current = params;
     const qs = params.toString();
     startTransition(() => router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false }));
   }
@@ -61,7 +82,10 @@ export function TableToolbar({
   function onQueryChange(value: string) {
     setQuery(value);
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => update({ q: value.trim() || null }), 250);
+    timer.current = setTimeout(() => {
+      sentQuery.current = value.trim();
+      update({ q: value.trim() || null });
+    }, 250);
   }
 
   return (

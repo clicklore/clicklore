@@ -15,9 +15,11 @@ import { select } from './clickhouse/client';
 import type { EventRow } from './clickhouse/rows';
 import { InsertRejectedError } from './clickhouse/writer';
 import { loadConfig } from './config';
+import { memberships } from './db/schema';
 import { IngestService } from './ingest/service';
 import { TokenBuckets } from './lib/token-bucket';
 import { runMigrations } from './migrations';
+import { integrationInfra } from './testing/infra';
 
 /**
  * End-to-end through the HTTP layer against the local infra (`pnpm infra:up`), using
@@ -25,7 +27,7 @@ import { runMigrations } from './migrations';
  */
 
 const config = { ...loadConfig(), logLevel: 'silent' as const };
-const reachable = await infraReachable();
+const reachable = await integrationInfra(config);
 
 type Response = LightMyRequestResponse;
 
@@ -34,6 +36,8 @@ interface Harness {
   app: FastifyInstance;
   cookie: string;
   project: Project;
+  /** signs up another user; returns their id and an `api` acting as them */
+  signup: () => Promise<{ userId: string; api: Harness['api']; project: Project }>;
   api: (method: InjectOptions['method'], url: string, payload?: unknown) => Promise<Response>;
   ingest: (
     key: string,
@@ -47,39 +51,45 @@ async function harness(options: AppOptions = {}): Promise<Harness> {
   const services = createServices(config);
   await runMigrations(services.pg, services.ch);
   const app = await buildApp(config, services, options);
-  const signup = await app.inject({
-    method: 'POST',
-    url: '/api/auth/signup',
-    headers: { 'content-type': 'application/json', origin: config.webOrigin },
-    payload: {
-      name: 'Int Test',
-      email: `int-${randomUUID()}@example.com`,
-      password: 'integration-pass',
-    },
-  });
-  expect(signup.statusCode).toBe(201);
-  expect(signup.json<MeResponse>().workspaces).toHaveLength(1);
-  const cookie = String(signup.headers['set-cookie']).split(';')[0]!;
-  const api: Harness['api'] = (method, url, payload) =>
-    app.inject({
-      method,
-      url,
-      headers: {
-        cookie,
-        ...(payload !== undefined && {
-          'content-type': 'application/json',
-          origin: config.webOrigin,
-        }),
+  const signup = async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/signup',
+      headers: { 'content-type': 'application/json', origin: config.webOrigin },
+      payload: {
+        name: 'Int Test',
+        email: `int-${randomUUID()}@example.com`,
+        password: 'integration-pass',
       },
-      ...(payload !== undefined && { payload: payload as Record<string, unknown> }),
     });
-  const projects = (await api('GET', '/api/projects')).json<ProjectsResponse>().projects;
+    expect(res.statusCode).toBe(201);
+    const me = res.json<MeResponse>();
+    expect(me.workspaces).toHaveLength(1);
+    const cookie = String(res.headers['set-cookie']).split(';')[0]!;
+    const api: Harness['api'] = (method, url, payload) =>
+      app.inject({
+        method,
+        url,
+        headers: {
+          cookie,
+          ...(payload !== undefined && {
+            'content-type': 'application/json',
+            origin: config.webOrigin,
+          }),
+        },
+        ...(payload !== undefined && { payload: payload as Record<string, unknown> }),
+      });
+    const projects = (await api('GET', '/api/projects')).json<ProjectsResponse>().projects;
+    return { userId: me.user.id, cookie, api, project: projects[0]! };
+  };
+  const first = await signup();
   return {
     services,
     app,
-    cookie,
-    project: projects[0]!,
-    api,
+    cookie: first.cookie,
+    project: first.project,
+    signup,
+    api: first.api,
     ingest: (key, batch, opts = {}) =>
       app.inject({
         method: 'POST',
@@ -119,6 +129,14 @@ describe.skipIf(!reachable)('app (integration)', () => {
     expect(h.project.key).toMatch(/^cl_/);
   });
   afterAll(async () => h?.close());
+
+  it('serialises concurrent migration runs (advisory lock)', async () => {
+    const runs = await Promise.all([
+      runMigrations(h.services.pg, h.services.ch),
+      runMigrations(h.services.pg, h.services.ch),
+    ]);
+    expect(runs).toEqual([[], []]);
+  });
 
   it('rejects unauthenticated and cross-tenant access', async () => {
     const anonymous = await h.app.inject({
@@ -205,12 +223,21 @@ describe.skipIf(!reachable)('app (integration)', () => {
     const unused = await h.api('GET', `/api/projects/${h.project.id}/elements?filter=unused`);
     expect(unused.json<ElementsResponse>().rows.map((r) => r.id)).toEqual(['unused1']);
 
-    const o = (
-      await h.api('GET', `/api/projects/${h.project.id}/overview?range=7d`)
-    ).json<OverviewResponse>();
+    const o = (await h.api('GET', `/api/projects/${h.project.id}/overview?range=7d`)).json<
+      OverviewResponse & { windows: { lists: { from: string; to: string } } }
+    >();
     expect(o.kpis.people.value).toBe(1);
     expect(o.kpis.clicks.value).toBe(2);
     expect(o.topFriction[0]).toMatchObject({ type: 'rage_click', people: 1 });
+    expect(o.windows.lists).toEqual(o.range);
+
+    const listed = (await h.api('GET', '/api/projects')).json<ProjectsResponse>().projects;
+    expect(listed.find((p) => p.id === h.project.id)?.eventsLast24h).toBeGreaterThanOrEqual(7);
+
+    const person = await h.api('GET', `/api/projects/${h.project.id}/people/int-user`);
+    expect(person.json<{ sessions: Array<{ id: string }> }>().sessions.map((x) => x.id)).toContain(
+      sessionId,
+    );
 
     const trail = await h.api('GET', `/api/projects/${h.project.id}/sessions/${sessionId}`);
     const t = trail.json<SessionDetailResponse>();
@@ -330,6 +357,68 @@ describe.skipIf(!reachable)('app (integration)', () => {
     ).json<OverviewResponse>();
     expect(o.kpis.clicks).toEqual({ value: 1, previous: 1 });
     expect(o.series).toHaveLength(2);
+    const { windows } = o as OverviewResponse & {
+      windows: { kpis: { previousStart: string; start: string; end: string } };
+    };
+    expect(Date.parse(windows.kpis.end) - Date.parse(windows.kpis.start)).toBe(24 * 3_600_000);
+    expect(Date.parse(windows.kpis.start) - Date.parse(windows.kpis.previousStart)).toBe(
+      24 * 3_600_000,
+    );
+  });
+
+  it('merges hourly rollups and partial-hour raw events into distinct people', async () => {
+    const project = (await h.api('POST', '/api/projects', { name: 'KPI edges' })).json<Project>();
+    const now = Date.now();
+    const day = 24 * 3_600_000;
+    const service = new IngestService(h.services.writer);
+    const clicks = async (anon: string, offsets: number[]) =>
+      service.ingest(
+        makeBatch(
+          offsets.map((ago) => ({ t: 'ck' as const, ts: now - ago, p: '/', el: 'edge1' })),
+          { a: anon, s: randomUUID(), at: now },
+        ),
+        {
+          projectId: project.id,
+          browser: '',
+          os: '',
+          device: '',
+          country: '',
+          now,
+          backfill: true,
+        },
+      );
+    const [a, b] = [randomUUID(), randomUUID()];
+    // a: near `end` (a partial hour unless now is on the hour) and 5h ago (a whole hour)
+    await clicks(a, [60_000, 5 * 3_600_000]);
+    // b: just after `start` (current window) and just before it (previous window)
+    await clicks(b, [day - 60_000, day + 60_000]);
+    const o = (
+      await h.api('GET', `/api/projects/${project.id}/overview?range=24h`)
+    ).json<OverviewResponse>();
+    expect(o.kpis.people).toEqual({ value: 2, previous: 1 });
+    expect(o.kpis.sessions).toEqual({ value: 2, previous: 1 });
+    expect(o.kpis.clicks).toEqual({ value: 3, previous: 1 });
+  });
+
+  it('stores a retried batch (same id) only once', async () => {
+    const marker = `retry-${randomUUID()}`;
+    const batch = makeBatch([{ t: 'cu', ts: Date.now(), p: '/', n: marker }], {
+      i: randomUUID().replaceAll('-', '').slice(0, 20),
+    });
+    const [first, concurrent] = await Promise.all([
+      h.ingest(h.project.key, batch),
+      h.ingest(h.project.key, batch),
+    ]);
+    const again = await h.ingest(h.project.key, batch);
+    expect([first.statusCode, concurrent.statusCode, again.statusCode]).toEqual([204, 204, 204]);
+    const [row] = await select<{ n: number }>(
+      h.services.ch,
+      'SELECT count() AS n FROM events WHERE project_id = {p:UInt32} AND name = {m:String}',
+      { p: h.project.id, m: marker },
+    );
+    expect(row?.n).toBe(1);
+    const bad = await h.ingest(h.project.key, { ...batch, i: 'Not An Id!' });
+    expect(bad.statusCode).toBe(400);
   });
 
   it('treats an empty PATCH as a no-op', async () => {
@@ -368,6 +457,62 @@ describe.skipIf(!reachable)('app (integration)', () => {
     expect(patch.statusCode).toBe(200);
     const res = await h.ingest(h.project.key, makeBatch([]), { origin: 'https://evil.example' });
     expect(res.statusCode).toBe(403);
+  });
+});
+
+describe.skipIf(!reachable)('tenant isolation (integration)', () => {
+  let h: Harness;
+
+  beforeAll(async () => {
+    h = await harness();
+  });
+  afterAll(async () => h?.close());
+
+  it("hides another tenant's real project from reads and writes", async () => {
+    const other = await h.signup();
+    const id = other.project.id;
+    for (const path of [
+      '',
+      '/overview',
+      '/elements',
+      '/friction',
+      '/pages',
+      '/people',
+      '/live/presence',
+      '/ai/status',
+      '/inputs',
+      '/assistant/threads',
+    ]) {
+      const res = await h.api('GET', `/api/projects/${id}${path}`);
+      expect([path, res.statusCode]).toEqual([path, 404]);
+    }
+    const writes: Array<[InjectOptions['method'], string]> = [
+      ['PATCH', ''],
+      ['POST', '/rotate-key'],
+      ['POST', '/assistant/ask'],
+      ['DELETE', `/assistant/threads/${randomUUID()}`],
+    ];
+    for (const [method, path] of writes) {
+      const res = await h.api(method, `/api/projects/${id}${path}`, { name: 'x', message: 'x' });
+      expect([method, path, res.statusCode]).toEqual([method, path, 404]);
+    }
+    const after = (await other.api('GET', `/api/projects/${id}`)).json<Project>();
+    expect(after).toMatchObject({ name: other.project.name, key: other.project.key });
+  });
+
+  it('keeps admin-only routes from members', async () => {
+    const member = await h.signup();
+    await h.services.pg.db
+      .insert(memberships)
+      .values({ workspaceId: h.project.workspaceId, userId: member.userId, role: 'member' });
+    const url = `/api/projects/${h.project.id}`;
+    expect((await member.api('GET', url)).statusCode).toBe(200);
+    expect((await member.api('GET', `${url}/overview`)).statusCode).toBe(200);
+    const patch = await member.api('PATCH', url, { name: 'Taken over' });
+    expect(patch.statusCode).toBe(403);
+    expect((await member.api('POST', `${url}/rotate-key`, {})).statusCode).toBe(403);
+    const after = (await h.api('GET', url)).json<Project>();
+    expect(after).toMatchObject({ name: h.project.name, key: h.project.key });
   });
 });
 
@@ -412,6 +557,19 @@ describe.skipIf(!reachable)('ingest limits (integration)', () => {
     expect((await h.ingest(h.project.key, clicks(3), { ip: '198.51.100.1' })).statusCode).toBe(204);
   });
 
+  it('charges element definitions too', async () => {
+    // 4 tokens left; one event plus 5 definitions costs 7
+    const defs = Array.from({ length: 5 }, (_, n) => ({
+      id: `def${n}`,
+      k: 'button' as const,
+      tag: 'button',
+    }));
+    const batch = makeBatch([{ t: 'im', ts: Date.now(), p: '/', els: defs.map((d) => d.id) }], {
+      el: defs,
+    });
+    expect((await h.ingest(h.project.key, batch, { ip: '198.51.100.2' })).statusCode).toBe(429);
+  });
+
   it('limits requests per client IP', async () => {
     const ip = '198.51.100.99';
     const codes: number[] = [];
@@ -421,22 +579,3 @@ describe.skipIf(!reachable)('ingest limits (integration)', () => {
     expect(codes.filter((c) => c === 429)).toHaveLength(1);
   });
 });
-
-async function infraReachable(): Promise<boolean> {
-  try {
-    const ping = await fetch(`${config.clickhouse.url}/ping`, {
-      signal: AbortSignal.timeout(1000),
-    });
-    if (!ping.ok) return false;
-    const { createPostgres } = await import('./db/client');
-    const pg = createPostgres(config.databaseUrl, { max: 1 });
-    try {
-      await pg.sql`SELECT 1`.execute();
-      return true;
-    } finally {
-      await pg.close();
-    }
-  } catch {
-    return false;
-  }
-}

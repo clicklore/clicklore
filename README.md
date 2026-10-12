@@ -1,17 +1,22 @@
 # Clicklore
 
 **See what users actually do in your app.** Clicklore records which buttons, links and fields people
-use, which features nobody touches, who your users are, and where they struggle — rage clicks, dead
-clicks, errors after a click, failed requests, slow responses and form errors — with one drop-in SDK.
+use, which features nobody touches, who your users are, and where they struggle (rage clicks, dead
+clicks, errors after a click, failed requests, slow responses and form errors), with one drop-in SDK.
 
 - **Framework-agnostic capture**: React, Next.js, Vue, Angular or a plain `<script>` tag.
 - **Code-aware**: an optional build plugin tags elements with their component and source line, so
   "Save preferences" becomes `SettingsPage · src/pages/Settings.tsx:40`.
 - **Usage, not just clicks**: impressions tell "nobody uses it" apart from "nobody sees it".
-- **Private by default**: never records input values, redacts emails/numbers/tokens, never stores IPs.
+- **Private by default**: records what people type only where you opt in, and never passwords,
+  payment fields or secrets; redacts emails/numbers/tokens; never stores IPs; consent mode built in.
 - **Cheap to run**: compact events, client-side signal detection, ClickHouse rollups.
+- **Ask in plain English** (optional): an assistant answers questions like "who used export this
+  week?" from your data, and AI groups elements into feature areas.
 
 ## Quick start (local)
+
+Needs Docker, Node 24 (see `.nvmrc`; ≥22.12 works) and pnpm 10 (`corepack enable`).
 
 ```bash
 pnpm install
@@ -22,6 +27,9 @@ pnpm dev                                             # API :7001 · dashboard :7
 ```
 
 Open http://localhost:7002 and sign in with `demo@clicklore.dev` / `clicklore-demo`.
+
+AI features are off until the server has a Fireworks API key (`FIREWORKS_API_KEY`, see
+`apps/server/.env.example`).
 
 ## Add it to an app
 
@@ -41,8 +49,12 @@ import { Clicklore } from '@clicklore/react/next'; // or ClickloreProvider from 
 </Clicklore>
 ```
 
+React Router: `<ClickloreRoutes routes={routes} />` from `@clicklore/react/react-router` reports
+route patterns. Vue: `app.use(ClicklorePlugin, { projectKey, host, router })`. Angular:
+`provideClicklore({ projectKey, host })`. Each adapter re-exports the whole SDK API.
+
 Component/source annotation: `withClicklore(nextConfig)` from `@clicklore/annotate/next`, or the
-`clickloreAnnotate()` Vite plugin from `@clicklore/annotate/vite`. Vue: `app.use(ClicklorePlugin, { projectKey, host, router })`.
-Angular: `provideClicklore({ projectKey, host })`.
+`clickloreAnnotate()` Vite plugin from `@clicklore/annotate/vite`. Package READMEs under
+`packages/*` cover every option.
 
 See [docs/architecture.md](docs/architecture.md) for how capture, transport and storage work.

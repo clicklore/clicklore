@@ -1,4 +1,4 @@
-import type { ToolDefinition } from '../fireworks';
+import type { ToolDefinition } from '../model';
 import { repairArguments } from '../repair';
 import { comparePeriods } from './compare';
 import { featureUsage } from './feature-usage';
@@ -43,9 +43,17 @@ export interface ToolRun {
   content: string;
   repairs: string[];
   args: unknown;
+  /** internal failure detail (logged and traced, never shown to the model) */
+  error?: string;
 }
 
-/** Validates (and repairs) the model's arguments, runs the tool, and never throws. */
+/** Model-chosen queries get less time than dashboard reads. */
+export const TOOL_QUERY_SETTINGS = { max_execution_time: 10 } as const;
+
+/**
+ * Validates (and repairs) the model's arguments and runs the tool. Failures become tool results
+ * the model can react to; it only throws when the question itself was cancelled.
+ */
 export async function runTool(ctx: ToolContext, name: string, rawArgs: string): Promise<ToolRun> {
   const started = performance.now();
   const finish = (fields: Omit<ToolRun, 'ms' | 'name'>): ToolRun => ({
@@ -90,27 +98,52 @@ export async function runTool(ctx: ToolContext, name: string, rawArgs: string): 
       args: parsed.value,
     });
   } catch (error) {
-    const message =
-      error instanceof ToolInputError
-        ? error.message
-        : 'The query failed. Try different arguments.';
+    if (ctx.query.signal?.aborted) throw error;
+    const input = error instanceof ToolInputError;
+    if (!input)
+      ctx.log.warn({ err: error, tool: name, args: parsed.value }, 'assistant tool failed');
     return finish({
       label: `${name} failed`,
       ok: false,
       rows: null,
-      content: JSON.stringify({ error: message }),
+      content: JSON.stringify({
+        error: input ? error.message : 'The query failed. Try different arguments.',
+      }),
       repairs: parsed.repairs,
       args: parsed.value,
+      ...(!input && { error: error instanceof Error ? error.message : String(error) }),
     });
   }
 }
 
-function capJson(data: unknown): string {
+/**
+ * Keeps a result under the cap by dropping rows from its largest list (the lists are ranked, so
+ * the tail goes first) and saying how many were left out. Anything else that is still too large
+ * becomes an error the model can act on.
+ */
+export function capJson(data: unknown): string {
   const json = JSON.stringify(data);
   if (json.length <= MAX_RESULT_CHARS) return json;
+  if (typeof data === 'object' && data !== null && !Array.isArray(data)) {
+    const record = data as Record<string, unknown>;
+    const key = Object.keys(record)
+      .filter((k) => Array.isArray(record[k]))
+      .sort((a, b) => (record[b] as unknown[]).length - (record[a] as unknown[]).length)[0];
+    if (key) {
+      const rows = record[key] as unknown[];
+      let keep = rows.length;
+      while (keep > 0) {
+        keep = Math.floor(keep * 0.8);
+        const trimmed = JSON.stringify({
+          ...record,
+          [key]: rows.slice(0, keep),
+          truncated: { omittedRows: rows.length - keep },
+        });
+        if (trimmed.length <= MAX_RESULT_CHARS) return trimmed;
+      }
+    }
+  }
   return JSON.stringify({
-    truncated: true,
-    note: 'Result was too large; narrow the query (smaller limit or window).',
-    partial: json.slice(0, MAX_RESULT_CHARS),
+    error: 'The result was too large. Narrow the query (smaller limit or window).',
   });
 }

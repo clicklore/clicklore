@@ -43,6 +43,34 @@ export function ListCard({
   );
 }
 
+const BAR_TONES = {
+  ember: 'bg-ember/8',
+  friction: 'bg-friction/7',
+  muted: 'bg-muted/80',
+} as const;
+
+/**
+ * The faint bar behind a list row or table cell showing its share of the largest value (0-1).
+ * The parent must be `relative`; `className` adjusts the vertical inset.
+ */
+export function MagnitudeBar({
+  value,
+  tone = 'ember',
+  className = 'inset-y-1',
+}: {
+  value: number;
+  tone?: keyof typeof BAR_TONES;
+  className?: string;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn('absolute left-1 rounded-[4px]', BAR_TONES[tone], className)}
+      style={{ width: `calc(${Math.max(0, Math.min(1, value)) * 100}% - 8px)` }}
+    />
+  );
+}
+
 /** A row in a ListCard. Renders as a link when href is given; `bar` (0-1) draws a subtle magnitude bar. */
 export function ListRow({
   href,
@@ -55,20 +83,11 @@ export function ListRow({
   children: React.ReactNode;
   value?: React.ReactNode;
   bar?: number;
-  tone?: 'ember' | 'friction' | 'muted';
+  tone?: keyof typeof BAR_TONES;
 }) {
   const content = (
     <>
-      {bar !== undefined && (
-        <span
-          aria-hidden="true"
-          className={cn(
-            'absolute inset-y-1 left-1 rounded-[4px]',
-            tone === 'friction' ? 'bg-friction/7' : tone === 'muted' ? 'bg-muted/80' : 'bg-ember/8',
-          )}
-          style={{ width: `calc(${Math.max(0, Math.min(1, bar)) * 100}% - 8px)` }}
-        />
-      )}
+      {bar !== undefined && <MagnitudeBar value={bar} tone={tone} />}
       <span className="relative min-w-0 flex-1">{children}</span>
       {value !== undefined && (
         <span className="relative shrink-0 text-[13px] font-medium tabular">{value}</span>

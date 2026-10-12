@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, closeServices, createServices, type Services } from '../app';
 import { loadConfig } from '../config';
 import { runMigrations } from '../migrations';
+import { integrationInfra } from '../testing/infra';
 
 /**
  * Real socket (SSE can't go through `app.inject`): subscribe to the live stream, ingest a batch
@@ -13,11 +14,7 @@ import { runMigrations } from '../migrations';
  */
 
 const config = { ...loadConfig(), logLevel: 'silent' as const };
-const reachable = await fetch(`${config.clickhouse.url}/ping`, {
-  signal: AbortSignal.timeout(1000),
-})
-  .then((r) => r.ok)
-  .catch(() => false);
+const reachable = await integrationInfra(config);
 
 interface Frame {
   event: string;
@@ -172,5 +169,54 @@ describe.skipIf(!reachable)('live stream (integration)', () => {
       lastAction: 'rage-clicked Export CSV',
     });
     controller.abort();
+  });
+});
+
+describe.skipIf(!reachable)('shutdown with an open live stream (integration)', () => {
+  it('app.close() resolves instead of waiting for the stream', async () => {
+    const services = createServices(config);
+    await runMigrations(services.pg, services.ch);
+    const app = await buildApp(config, services);
+    try {
+      await app.listen({ host: '127.0.0.1', port: 0 });
+      const address = app.server.address();
+      if (!address || typeof address === 'string') throw new Error('no port');
+      const base = `http://127.0.0.1:${address.port}`;
+      const signup = await fetch(`${base}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: config.webOrigin },
+        body: JSON.stringify({
+          name: 'Shutdown Test',
+          email: `shutdown-${randomUUID()}@example.com`,
+          password: 'integration-pass',
+        }),
+      });
+      const cookie = (signup.headers.get('set-cookie') ?? '').split(';')[0]!;
+      const { projects } = (await (
+        await fetch(`${base}/api/projects`, { headers: { cookie } })
+      ).json()) as ProjectsResponse;
+      const res = await fetch(`${base}/api/projects/${projects[0]!.id}/live/stream`, {
+        headers: { cookie },
+      });
+      const iter = frames(res.body!);
+      await nextFrame(iter, 'snapshot');
+      const drained = (async () => {
+        try {
+          for await (const _ of iter);
+        } catch {
+          // the connection is closed right after the stream ends
+        }
+      })();
+
+      const started = Date.now();
+      await Promise.race([
+        app.close(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('close hung')), 5000)),
+      ]);
+      expect(Date.now() - started).toBeLessThan(3000);
+      await drained;
+    } finally {
+      await closeServices(services);
+    }
   });
 });

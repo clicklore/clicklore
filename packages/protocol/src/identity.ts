@@ -3,11 +3,15 @@
  *
  * Priority (first match wins):
  *  1. explicit `data-track="name"`             -> `t|name`
- *  2. build-time annotation (component+source) -> `s|source|kind`
+ *  2. build-time annotation with a signature   -> `a|file|component|signature|kind`
+ *     (annotations from builds before signatures: `s|file:line|kind`)
  *  3. fallback                                 -> `f|route|kind|label|selector`
  *
  * Annotated identities intentionally ignore the label: a button rendered from a list keeps
  * one identity no matter which item it belongs to. Label variants are tracked per event instead.
+ * They also ignore the line number, so editing code above an element keeps its history; the
+ * signature (computed by `@clicklore/annotate` from the element's tag and handlers) tells
+ * elements of one component apart instead.
  */
 
 import type { ElementKind } from './wire';
@@ -27,30 +31,45 @@ export interface Annotation {
   /** the element (or the component usage) has an interaction handler such as onClick */
   interactive: boolean;
   component: string;
+  /** `path/to/file.tsx:42`; the line is for display and is not part of the identity */
   source: string;
+  /** structural signature within the component (base36); absent in older annotations */
+  signature?: string | undefined;
 }
 
 /**
- * Annotation format: `[*]Component path/to/file.tsx:42`.
+ * Annotation format: `[*]Component path/to/file.tsx:42 #signature`.
  * The leading `*` marks elements with interaction handlers (invisible in the DOM for React/Vue).
  */
 export function formatAnnotation(a: Annotation): string {
-  return `${a.interactive ? '*' : ''}${a.component} ${a.source}`;
+  const signature = a.signature ? ` #${a.signature}` : '';
+  return `${a.interactive ? '*' : ''}${a.component} ${a.source}${signature}`;
 }
+
+const SIGNATURE = /^[0-9a-z]{1,16}$/;
 
 export function parseAnnotation(value: string | null | undefined): Annotation | null {
   if (!value) return null;
   const interactive = value.charCodeAt(0) === 42; /* '*' */
-  const body = interactive ? value.slice(1) : value;
+  let body = interactive ? value.slice(1) : value;
+  let signature: string | undefined;
+  const hash = body.lastIndexOf(' #');
+  if (hash > 0 && SIGNATURE.test(body.slice(hash + 2))) {
+    signature = body.slice(hash + 2);
+    body = body.slice(0, hash);
+  }
   const space = body.indexOf(' ');
   if (space <= 0 || space === body.length - 1) return null;
-  return { interactive, component: body.slice(0, space), source: body.slice(space + 1) };
+  return { interactive, component: body.slice(0, space), source: body.slice(space + 1), signature };
 }
 
 export interface IdentityInput {
   kind: ElementKind;
   track?: string | undefined;
+  /** annotation source, `path/to/file.tsx:42` */
   source?: string | undefined;
+  component?: string | undefined;
+  signature?: string | undefined;
   route: string;
   label?: string | undefined;
   selector?: string | undefined;
@@ -58,6 +77,10 @@ export interface IdentityInput {
 
 export function identityKey(input: IdentityInput): string {
   if (input.track) return `t|${input.track}`;
+  if (input.source && input.signature) {
+    const file = input.source.replace(/:\d+$/, '');
+    return `a|${file}|${input.component ?? ''}|${input.signature}|${input.kind}`;
+  }
   if (input.source) return `s|${input.source}|${input.kind}`;
   return `f|${input.route}|${input.kind}|${input.label ?? ''}|${input.selector ?? ''}`;
 }

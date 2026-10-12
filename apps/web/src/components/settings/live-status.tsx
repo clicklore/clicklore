@@ -4,8 +4,9 @@ import type { ProjectWithStatus } from '@clicklore/protocol/api';
 import { CircleCheck } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import { Ago } from '@/components/time';
 import { clientApi } from '@/lib/client-api';
-import { formatCompact, formatRelative } from '@/lib/format';
+import { formatCompact } from '@/lib/format';
 
 /** Polls the project until the first event arrives, then shows ingest health. */
 export function LiveStatus({ initial }: { initial: ProjectWithStatus }) {
@@ -57,7 +58,7 @@ export function LiveStatus({ initial }: { initial: ProjectWithStatus }) {
         <p className="font-medium">Receiving events</p>
         <p className="text-muted-foreground">
           {formatCompact(project.eventsLast24h)} events in the last 24h · last one{' '}
-          {formatRelative(project.lastEventAt)}
+          <Ago iso={project.lastEventAt} />
         </p>
       </div>
     </div>

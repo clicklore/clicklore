@@ -1,8 +1,8 @@
 import type { AssistantMessage, AssistantToolStep } from '@clicklore/protocol/api';
-import type { ChatMessage, ToolCall } from '../ai/fireworks';
+import type { ChatMessage, ToolCall } from '../ai/model';
 import type { AiService } from '../ai/service';
 import { runTool, TOOL_DEFINITIONS, type ToolContext, type ToolRun } from '../ai/tools';
-import { VoiceFilter } from './voice';
+import { VoiceFilter } from '../ai/voice';
 
 /**
  * The assistant's agent loop: stream each model round; when the model asks for tools, run them
@@ -27,6 +27,7 @@ export interface AgentInput {
   onDelta(text: string): void;
 }
 
+/** What the model asked for and how it went; results are left out (they hold user data). */
 export interface TraceEntry {
   round: number;
   tool: string;
@@ -34,7 +35,8 @@ export interface TraceEntry {
   repairs: string[];
   ok: boolean;
   ms: number;
-  result: string;
+  rows: number | null;
+  error?: string;
 }
 
 export interface AgentResult {
@@ -60,7 +62,12 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
   };
 
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-    const allowTools = round < MAX_TOOL_ROUNDS && toolCalls < MAX_TOOL_CALLS;
+    // The budget is checked before the question; a question that crosses it mid-way gets one
+    // last round to answer with what it has.
+    const allowTools =
+      round < MAX_TOOL_ROUNDS &&
+      toolCalls < MAX_TOOL_CALLS &&
+      (round === 0 || (await input.ai.withinBudget(input.tools.projectId)));
     const roundStart = answer.length;
     let roundStarted = false;
     const voice = new VoiceFilter();
@@ -75,6 +82,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     };
     const text = new RoundText((chunk) => write(voice.push(chunk)));
     let roundCalls: ToolCall[] = [];
+    let skipped: ToolCall[] = [];
     let finishReason: string | null = null;
 
     for await (const event of input.ai.stream(
@@ -97,11 +105,15 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       usage.costUsd += event.costUsd ?? 0;
       roundCalls = allowTools ? event.result.toolCalls.filter((c) => c.function.name) : [];
       finishReason = event.result.finishReason;
+      // Every call the model asked for needs a reply, so calls past the cap are answered with a
+      // note instead of being run.
+      skipped = roundCalls.slice(MAX_TOOL_CALLS - toolCalls);
+      roundCalls = roundCalls.slice(0, MAX_TOOL_CALLS - toolCalls);
       if (roundCalls.length > 0) {
         messages.push({
           role: 'assistant',
           content: event.result.content || null,
-          tool_calls: roundCalls,
+          tool_calls: [...roundCalls, ...skipped],
         });
       }
     }
@@ -137,9 +149,19 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
         repairs: run.repairs,
         ok: run.ok,
         ms: run.ms,
-        result: run.content,
+        rows: run.rows,
+        ...(run.error && { error: run.error }),
       });
     });
+    for (const call of skipped) {
+      messages.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        content: JSON.stringify({
+          error: 'Skipped: tool-call limit reached. Answer with what you have.',
+        }),
+      });
+    }
   }
 
   if (answer.trim() === '') emit(EMPTY_ANSWER);

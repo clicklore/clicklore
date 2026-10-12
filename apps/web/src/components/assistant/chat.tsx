@@ -85,6 +85,11 @@ export interface AssistantChatProps {
   threadId: string | null;
   /** called when the server creates or renames the thread of this conversation */
   onThread?(thread: AssistantThread): void;
+  /**
+   * called when the server dropped a thread this chat had just created, because its first
+   * question failed or was stopped; the parent should forget it (list, URL)
+   */
+  onThreadDiscarded?(threadId: string): void;
   variant?: 'page' | 'panel';
   autoFocus?: boolean;
 }
@@ -94,6 +99,7 @@ export function AssistantChat({
   projectId,
   threadId,
   onThread,
+  onThreadDiscarded,
   variant = 'page',
   autoFocus = false,
 }: AssistantChatProps) {
@@ -103,20 +109,29 @@ export function AssistantChat({
   const [streaming, setStreaming] = useState(false);
   const [announce, setAnnounce] = useState('');
   const abortRef = useRef<AbortController | null>(null);
-  /** the thread follow-up questions go to */
+  /** the thread follow-up questions go to (null: the next question starts a new one) */
   const activeThreadRef = useRef<string | null>(threadId);
-  /** thread created by our own question: don't reload it when the parent echoes its id back */
-  const createdThreadRef = useRef<string | null>(null);
+  /**
+   * the thread whose messages are on screen (undefined: none loaded yet). When the parent passes
+   * this id back (echoing a thread our own question created, or dropped), there is nothing to load.
+   */
+  const shownThreadRef = useRef<string | null | undefined>(undefined);
+  /** threads the server deleted after their first question failed: never load them */
+  const discardedRef = useRef(new Set<string>());
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const onThreadRef = useRef(onThread);
+  const onThreadDiscardedRef = useRef(onThreadDiscarded);
   useEffect(() => {
     onThreadRef.current = onThread;
-  }, [onThread]);
+    onThreadDiscardedRef.current = onThreadDiscarded;
+  }, [onThread, onThreadDiscarded]);
 
   useEffect(() => {
+    if (threadId === shownThreadRef.current) return;
+    if (threadId && discardedRef.current.has(threadId)) return;
+    shownThreadRef.current = threadId;
     activeThreadRef.current = threadId;
-    if (threadId && threadId === createdThreadRef.current) return;
     abortRef.current?.abort();
     stickRef.current = true;
     setLoadError(null);
@@ -126,6 +141,7 @@ export function AssistantChat({
       return;
     }
     const controller = new AbortController();
+    let settled = false;
     setLoading(true);
     clientApi<AssistantThreadResponse>(
       `/api/projects/${projectId}/assistant/threads/${encodeURIComponent(threadId)}`,
@@ -138,9 +154,14 @@ export function AssistantChat({
         setLoadError(error instanceof Error ? error.message : 'Could not load this conversation.');
       })
       .finally(() => {
+        settled = true;
         if (!controller.signal.aborted) setLoading(false);
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      // Cut short (another thread picked, or React re-running effects): load it again next time.
+      if (!settled) shownThreadRef.current = undefined;
+    };
   }, [projectId, threadId]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -167,6 +188,8 @@ export function AssistantChat({
       const controller = new AbortController();
       abortRef.current = controller;
       const key = localKey();
+      /** set when this question started a new thread (the server drops it if the question fails) */
+      let createdThread = null as string | null;
       stickRef.current = true;
       setStreaming(true);
       setAnnounce('Assistant is answering…');
@@ -195,8 +218,9 @@ export function AssistantChat({
           { message: question, threadId: activeThreadRef.current ?? undefined },
           {
             onThread: (thread) => {
+              if (activeThreadRef.current !== thread.id) createdThread = thread.id;
               activeThreadRef.current = thread.id;
-              createdThreadRef.current = thread.id;
+              shownThreadRef.current = thread.id;
               onThreadRef.current?.(thread);
             },
             onStep: (step) => updateAssistant(key, (a) => ({ ...a, steps: [...a.steps, step] })),
@@ -214,6 +238,15 @@ export function AssistantChat({
         );
         setAnnounce('Answer ready.');
       } catch (error) {
+        if (createdThread) {
+          // The server deleted the thread again; Retry starts a new one.
+          discardedRef.current.add(createdThread);
+          if (activeThreadRef.current === createdThread) {
+            activeThreadRef.current = null;
+            shownThreadRef.current = null;
+          }
+          onThreadDiscardedRef.current?.(createdThread);
+        }
         if (controller.signal.aborted) {
           updateAssistant(key, (a) => ({ ...a, status: 'stopped' }));
           setAnnounce('Stopped.');

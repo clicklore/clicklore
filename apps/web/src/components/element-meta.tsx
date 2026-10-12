@@ -87,12 +87,12 @@ export const FRICTION_META: Record<
   },
 };
 
-/** Per-type colors for charts and swatches (rose family + ember + neutrals). */
+/** Per-type colors for charts and swatches: the friction series, then neutrals. */
 export const FRICTION_COLORS: Record<FrictionType, string> = {
   rage_click: 'var(--friction)',
-  dead_click: 'oklch(0.76 0.11 22)',
-  error_click: 'oklch(0.48 0.16 12)',
-  failed_action: 'var(--ember)',
+  dead_click: 'var(--friction-2)',
+  error_click: 'var(--friction-3)',
+  failed_action: 'var(--friction-4)',
   slow_interaction: 'var(--chart-2)',
   field_error: 'var(--chart-3)',
 };

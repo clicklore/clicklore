@@ -1,4 +1,12 @@
 import type { Secret } from '../lib/secret';
+import {
+  AiError,
+  type ChatModel,
+  type ChatRequest,
+  type ChatResult,
+  type StreamEvent,
+  type ToolCall,
+} from './model';
 import type { TokenUsage } from './pricing';
 import { sseData } from './sse';
 
@@ -7,60 +15,6 @@ import { sseData } from './sse';
  * DeepSeek V4.1 Flash: reasoning off by default (fast tool selection and extraction),
  * `x-session-affinity` for prompt-cache hits, retries with backoff on 429/5xx/network errors.
  */
-
-export interface ToolCall {
-  id: string;
-  type: 'function';
-  function: { name: string; arguments: string };
-}
-
-export type ChatMessage =
-  | { role: 'system' | 'user'; content: string }
-  | { role: 'assistant'; content: string | null; tool_calls?: ToolCall[] }
-  | { role: 'tool'; tool_call_id: string; content: string };
-
-export interface ToolDefinition {
-  type: 'function';
-  function: { name: string; description: string; parameters: JsonSchema };
-}
-
-export type JsonSchema = Record<string, unknown>;
-
-export interface ChatRequest {
-  messages: ChatMessage[];
-  tools?: ToolDefinition[];
-  /** strict JSON-schema output (structured extraction) */
-  schema?: { name: string; schema: JsonSchema };
-  maxTokens: number;
-  temperature?: number;
-  /** routes repeated prefixes to the same replica so the prompt cache hits */
-  affinity?: string;
-  signal?: AbortSignal;
-}
-
-export interface ChatResult {
-  content: string;
-  toolCalls: ToolCall[];
-  finishReason: string | null;
-  usage: TokenUsage;
-  ms: number;
-}
-
-export type StreamEvent = { type: 'delta'; text: string } | { type: 'done'; result: ChatResult };
-
-export type AiErrorCode = 'upstream' | 'timeout' | 'aborted' | 'bad_response' | 'truncated';
-
-/** Messages never contain the API key or request headers. */
-export class AiError extends Error {
-  override name = 'AiError';
-  constructor(
-    readonly code: AiErrorCode,
-    message: string,
-    readonly status?: number,
-  ) {
-    super(message);
-  }
-}
 
 export interface FireworksOptions {
   apiKey: Secret;
@@ -73,18 +27,18 @@ export interface FireworksOptions {
   retries?: number;
   /** base backoff, ms */
   backoffMs?: number;
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
 const MAX_RETRY_AFTER_MS = 10_000;
 
-export class FireworksClient {
+export class FireworksClient implements ChatModel {
   readonly model: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly retries: number;
   private readonly backoffMs: number;
-  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
 
   constructor(private readonly options: FireworksOptions) {
     this.model = options.model;
@@ -92,15 +46,18 @@ export class FireworksClient {
     this.timeoutMs = options.timeoutMs ?? 60_000;
     this.retries = options.retries ?? 2;
     this.backoffMs = options.backoffMs ?? 500;
-    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.sleep = options.sleep ?? abortableSleep;
   }
 
   async chat(request: ChatRequest): Promise<ChatResult> {
     const started = performance.now();
     const signal = this.signal(request.signal);
     const res = await this.post(request, false, signal);
-    const json = (await res.json().catch(() => {
-      throw new AiError('bad_response', 'Model response was not JSON');
+    const json = (await res.json().catch((error: unknown) => {
+      // a timeout or cancel while reading the body is not a malformed response
+      throw signal.aborted
+        ? toAiError(error, signal)
+        : new AiError('bad_response', 'Model response was not JSON');
     })) as CompletionResponse;
     const choice = json.choices?.[0];
     if (!choice?.message) throw new AiError('bad_response', 'Model response had no choices');
@@ -184,7 +141,9 @@ export class FireworksClient {
       } catch (error) {
         const failure = toAiError(error, signal);
         if (failure.code !== 'upstream' || attempt >= this.retries) throw failure;
-        await this.sleep(this.backoff(attempt, null));
+        await this.sleep(this.backoff(attempt, null), signal).catch((error: unknown) => {
+          throw toAiError(error, signal);
+        });
         continue;
       }
       if (res.ok) return res;
@@ -197,7 +156,11 @@ export class FireworksClient {
           res.status,
         );
       }
-      await this.sleep(this.backoff(attempt, res.headers.get('retry-after')));
+      await this.sleep(this.backoff(attempt, res.headers.get('retry-after')), signal).catch(
+        (error: unknown) => {
+          throw toAiError(error, signal);
+        },
+      );
     }
   }
 
@@ -315,6 +278,22 @@ export class ToolCallAssembler {
         function: { name: c.name, arguments: c.args },
       }));
   }
+}
+
+/** Backoff wait that ends early (rejecting) when the call is cancelled or times out. */
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function toAiError(error: unknown, signal: AbortSignal): AiError {

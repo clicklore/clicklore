@@ -6,5 +6,4 @@ export default defineConfig({
   platform: 'browser',
   target: 'es2022',
   dts: true,
-  external: [/^@angular\//, 'rxjs', '@clicklore/browser'],
 });

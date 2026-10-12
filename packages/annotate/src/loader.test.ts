@@ -14,7 +14,9 @@ describe('clickloreLoader', () => {
     );
     expect(callback).toHaveBeenCalledExactlyOnceWith(
       null,
-      'const SaveButton = () => <button data-cl={"*SaveButton src/save-button.tsx:1"} onClick={save} />;',
+      expect.stringMatching(
+        /^const SaveButton = \(\) => <button data-cl=\{"\*SaveButton src\/save-button\.tsx:1 #[0-9a-z]+"\} onClick=\{save\} \/>;$/,
+      ),
       expect.objectContaining({ version: 3, sources: ['/project/src/save-button.tsx'] }),
     );
   });
@@ -31,5 +33,22 @@ describe('clickloreLoader', () => {
     const callback = vi.fn();
     clickloreLoader.call({ resourcePath: '/project/src/view.tsx', callback }, '<button');
     expect(callback).toHaveBeenCalledExactlyOnceWith(null, '<button', undefined);
+  });
+
+  it.each([
+    ['serialized', { source: '^src\\/legacy\\/', flags: '' }],
+    ['RegExp', /^src\/legacy\//],
+  ])('applies %s include and exclude options to root-relative paths', (_kind, exclude) => {
+    const source = 'const View = () => <button />;';
+    const run = (resourcePath: string) => {
+      const callback = vi.fn();
+      clickloreLoader.call(
+        { resourcePath, getOptions: () => ({ root: '/project', exclude }), callback },
+        source,
+      );
+      return callback.mock.calls[0]?.[1];
+    };
+    expect(run('/project/src/legacy/view.tsx')).toBe(source);
+    expect(run('/project/src/view.tsx')).toContain('data-cl=');
   });
 });

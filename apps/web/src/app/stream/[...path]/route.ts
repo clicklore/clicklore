@@ -1,42 +1,37 @@
-import type { NextRequest } from 'next/server';
-import { API_URL } from '@/lib/api';
+import { apiErrorResponse, forwardToApi } from '@/lib/upstream';
 
 /**
- * Streaming passthrough for server-sent events: `/stream/<path>` -> `${API_URL}/api/<path>`.
- * Rewrites may buffer or compress responses, which breaks SSE; this handler hands the upstream
- * body straight to the browser. Use it for `live/stream` and `assistant/ask`.
+ * Unbuffered passthrough for the two server-sent event endpoints:
+ * `/stream/projects/:id/live/stream` (GET) and `/stream/projects/:id/assistant/ask` (POST), to
+ * `/api/…`. Compression or buffering in front of them would hold events back, so responses are
+ * marked `no-transform` and `x-accel-buffering: no`. Everything else is a 404: this is not a
+ * general proxy (that is `app/api/[...path]`).
  */
 export const dynamic = 'force-dynamic';
 
-const FORWARDED_REQUEST_HEADERS = ['cookie', 'content-type', 'accept', 'last-event-id'];
+const ID = /^[1-9]\d{0,15}$/;
 
-async function proxy(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
+const ENDPOINTS: { method: string; matches(path: string[]): boolean }[] = [
+  {
+    method: 'GET',
+    matches: ([a, id, b, c, ...rest]) =>
+      a === 'projects' && ID.test(id ?? '') && b === 'live' && c === 'stream' && !rest.length,
+  },
+  {
+    method: 'POST',
+    matches: ([a, id, b, c, ...rest]) =>
+      a === 'projects' && ID.test(id ?? '') && b === 'assistant' && c === 'ask' && !rest.length,
+  },
+];
+
+async function handler(request: Request, { params }: { params: Promise<{ path: string[] }> }) {
   const { path } = await params;
-  const target = `${API_URL}/api/${path.map(encodeURIComponent).join('/')}${request.nextUrl.search}`;
-  const headers = new Headers();
-  for (const name of FORWARDED_REQUEST_HEADERS) {
-    const value = request.headers.get(name);
-    if (value) headers.set(name, value);
+  if (!ENDPOINTS.some((e) => e.method === request.method && e.matches(path))) {
+    return apiErrorResponse(404, 'not_found', 'Not found');
   }
-  // The API's CSRF guard accepts its own origin or the dashboard's; this request comes from us.
-  headers.set('origin', request.nextUrl.origin);
-
-  const upstream = await fetch(target, {
-    method: request.method,
-    headers,
-    body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
-    signal: request.signal,
-    cache: 'no-store',
-    // Required by Node's fetch when streaming a request body.
-    ...(request.method !== 'GET' && request.method !== 'HEAD' ? { duplex: 'half' } : {}),
-  } as RequestInit);
-
-  const responseHeaders = new Headers({
-    'content-type': upstream.headers.get('content-type') ?? 'text/plain',
-    'cache-control': 'no-cache, no-transform',
-    'x-accel-buffering': 'no',
+  return forwardToApi(request, `/api/${path.join('/')}${new URL(request.url).search}`, {
+    responseHeaders: { 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' },
   });
-  return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
 }
 
-export { proxy as GET, proxy as POST };
+export { handler as GET, handler as POST };

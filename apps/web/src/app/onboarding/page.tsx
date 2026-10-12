@@ -1,10 +1,13 @@
 import type { Metadata } from 'next';
 import { Logo } from '@/components/brand/logo';
 import { CreateProjectForm } from '@/components/create-project-form';
+import { getMe } from '@/lib/project';
 
 export const metadata: Metadata = { title: 'Create a project' };
 
-export default function OnboardingPage() {
+export default async function OnboardingPage() {
+  // Signed-in users only: redirects to /login otherwise.
+  await getMe();
   return (
     <main className="flex min-h-dvh items-center justify-center px-4">
       <div className="w-full max-w-md space-y-8">

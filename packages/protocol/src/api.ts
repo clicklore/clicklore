@@ -5,7 +5,8 @@
  * - Element ids are base36 strings (same as on the wire).
  * - Person ids are the identified user id when known, otherwise the anonymous id.
  * - `day` values are `YYYY-MM-DD` (UTC); timestamps are ISO-8601 strings.
- * - Time-ranged endpoints accept `?range=7d|30d|90d` (default 30d) or explicit `from`/`to` (YYYY-MM-DD).
+ * - Time-ranged endpoints accept `?range=24h|7d|30d|90d` (default 30d) or explicit `from`/`to`
+ *   (YYYY-MM-DD).
  * - Errors are returned as `{ error: { code, message } }` with a matching HTTP status.
  */
 
@@ -115,11 +116,6 @@ export interface FrictionCounts {
   field_error: number;
 }
 
-export interface DayPoint {
-  day: string;
-  value: number;
-}
-
 // ---------------------------------------------------------------- overview
 
 export interface Kpi {
@@ -146,6 +142,15 @@ export interface OverviewResponse {
   topElements: ElementRow[];
   topFriction: FrictionIssue[];
   topPages: PageRow[];
+  /** the exact spans behind the numbers (with `24h` the KPIs cover 24 hours, the lists two days) */
+  windows: OverviewWindows;
+}
+
+export interface OverviewWindows {
+  /** KPIs: current [start, end) vs previous [previousStart, start), ISO timestamps */
+  kpis: { previousStart: string; start: string; end: string };
+  /** series and top lists: whole UTC days, inclusive (the same days as `range`) */
+  lists: { from: string; to: string };
 }
 
 // ---------------------------------------------------------------- elements (features)
@@ -313,23 +318,7 @@ export interface SessionDetailResponse {
 
 // ---------------------------------------------------------------- live
 
-export interface LiveResponse {
-  events: Array<{
-    ts: string;
-    type: EventType;
-    route: string;
-    personId: string;
-    element: ElementSummary | null;
-  }>;
-}
-
 // ---------------------------------------------------------------- live stream (SSE)
-//
-// GET /api/projects/:id/live/stream  (text/event-stream)
-//   event: snapshot  data: LiveSnapshot          — once, right after connecting
-//   event: events    data: { events: LiveEvent[] } — new events, newest last, coalesced ~250ms
-//   event: presence  data: { presence: LivePresence[] } — sessions active in the last 5 minutes
-//   : ping (comment)                              — every 15s keep-alive
 
 export type LiveCategory =
   | 'navigation'
@@ -373,8 +362,31 @@ export interface LivePresence {
 
 export interface LiveSnapshot {
   events: LiveEvent[];
+  /** the most recently active sessions (at most 200) */
   presence: LivePresence[];
+  /** all active sessions, which can be more than `presence` holds */
+  presenceTotal: number;
 }
+
+/** GET /api/projects/:id/live/presence: a cheap poll for "N active now" badges */
+export interface LivePresenceResponse {
+  /** the most recently active sessions (at most 200), newest first */
+  presence: LivePresence[];
+  /** all sessions active in the last 5 minutes (capped at 500 while the project is watched live) */
+  total: number;
+}
+
+/**
+ * Server-sent events of `GET /api/projects/:id/live/stream` (text/event-stream), as
+ * `event: <event>` + `data: <JSON of data>`. A `: ping` comment keeps the connection alive every 15s.
+ */
+export type LiveStreamMessage =
+  /** once, right after connecting */
+  | { event: 'snapshot'; data: LiveSnapshot }
+  /** new events, newest last, coalesced ~250ms */
+  | { event: 'events'; data: { events: LiveEvent[] } }
+  /** sessions active in the last 5 minutes, at most once a second */
+  | { event: 'presence'; data: LivePresenceResponse };
 
 // ---------------------------------------------------------------- captured inputs (opt-in)
 
@@ -447,12 +459,7 @@ export interface ElementInsightsResponse {
 
 // Assistant
 //
-// POST /api/projects/:id/assistant/ask  body: AskRequest  (text/event-stream)
-//   event: thread  data: { thread: AssistantThread }   — first, so the client knows the thread id
-//   event: step    data: { step: AssistantToolStep }    — each tool call as it completes
-//   event: delta   data: { text: string }               — answer tokens (markdown)
-//   event: done    data: { message: AssistantMessage }  — the stored assistant message
-//   event: error   data: { code: string; message: string }
+// POST   /api/projects/:id/assistant/ask               -> AskStreamMessage (text/event-stream)
 // GET    /api/projects/:id/assistant/threads           -> AssistantThreadsResponse
 // GET    /api/projects/:id/assistant/threads/:threadId -> AssistantThreadResponse
 // DELETE /api/projects/:id/assistant/threads/:threadId -> 204
@@ -487,6 +494,22 @@ export interface AssistantMessage {
   createdAt: string;
   usage: { inputTokens: number; outputTokens: number; costUsd: number; ms: number } | null;
 }
+
+/**
+ * Server-sent events answering `POST /api/projects/:id/assistant/ask` (body: AskRequest), as
+ * `event: <event>` + `data: <JSON of data>`. When the first question of a new thread fails or is
+ * stopped, the server deletes that thread again.
+ */
+export type AskStreamMessage =
+  /** first, so the client knows the thread id */
+  | { event: 'thread'; data: { thread: AssistantThread } }
+  /** each tool call as it completes */
+  | { event: 'step'; data: { step: AssistantToolStep } }
+  /** answer tokens (markdown) */
+  | { event: 'delta'; data: { text: string } }
+  /** the stored assistant message; the stream ends after it */
+  | { event: 'done'; data: { message: AssistantMessage } }
+  | { event: 'error'; data: ApiError['error'] };
 
 export interface AssistantThreadsResponse {
   threads: AssistantThread[];

@@ -3,25 +3,26 @@
 import type { LivePresence } from '@clicklore/protocol/api';
 import Link from 'next/link';
 import { PersonAvatar } from '@/components/person';
+import { Ago } from '@/components/time';
 import { formatCompact } from '@/lib/format';
 import { actorName } from './sentence';
-import { ago } from './use-now';
 
 export function PresencePanel({
   presence,
+  total,
   projectId,
-  now,
 }: {
   presence: LivePresence[];
+  /** all active sessions; `presence` lists the most recent of them */
+  total: number;
   projectId: number;
-  now: number;
 }) {
   return (
     <section className="rounded-lg border bg-card">
       <header className="flex items-center justify-between border-b px-4 py-3">
         <h2 className="text-[13px] font-medium">Active now</h2>
         <span className="text-xs text-muted-foreground tabular">
-          {presence.length === 1 ? '1 session' : `${formatCompact(presence.length)} sessions`}
+          {total === 1 ? '1 session' : `${formatCompact(total)} sessions`}
         </span>
       </header>
       {presence.length === 0 ? (
@@ -42,9 +43,11 @@ export function PresencePanel({
                     >
                       {actorName(p)}
                     </Link>
-                    <span className="shrink-0 text-[11px] text-muted-foreground tabular">
-                      {ago(p.lastTs, now)}
-                    </span>
+                    <Ago
+                      iso={p.lastTs}
+                      compact
+                      className="shrink-0 text-[11px] text-muted-foreground tabular"
+                    />
                   </div>
                   <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
                     <span className="shrink-0 rounded border bg-background px-1 font-mono">

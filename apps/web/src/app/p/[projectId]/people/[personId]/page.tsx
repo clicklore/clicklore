@@ -1,37 +1,53 @@
-import type { PersonDetailResponse } from '@clicklore/protocol/api';
-import { ChevronLeft, History } from 'lucide-react';
+import type { PersonDetailResponse, Range, RangeQuery } from '@clicklore/protocol/api';
+import { History } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { cache } from 'react';
+import { BackLink } from '@/components/back-link';
 import { CopyButton } from '@/components/copy-button';
 import { ElementCell } from '@/components/element-meta';
 import { EmptyState } from '@/components/empty-state';
 import { ListCard, ListRow } from '@/components/list-card';
-import { Stat } from '@/components/metrics';
+import { StatStrip } from '@/components/metrics';
 import { PageHeader } from '@/components/page-header';
 import { PersonAvatar, personLabel } from '@/components/person';
 import { SessionEnvironment } from '@/components/session-meta';
+import { Ago, LocalTime } from '@/components/time';
 import { Badge } from '@/components/ui/badge';
 import { apiFetch } from '@/lib/api';
-import { formatCompact, formatDateTime, formatDuration, formatRelative } from '@/lib/format';
+import { EMPTY, formatCompact, formatDuration } from '@/lib/format';
 import type { ProjectPageProps } from '@/lib/params';
-import { parseRange } from '@/lib/range';
+import { getProjectContext } from '@/lib/project';
+import { parseRange, rangeQuery } from '@/lib/range';
 
-export const metadata: Metadata = { title: 'Person' };
+type Props = ProjectPageProps<{ personId: string }>;
 
-export default async function PersonPage({
-  params,
-  searchParams,
-}: ProjectPageProps<{ personId: string }>) {
-  const [{ projectId, personId: rawId }, sp] = await Promise.all([params, searchParams]);
-  const personId = decodeURIComponent(rawId);
-  const range = parseRange(sp.range);
-  const base = `/p/${projectId}`;
-  const rangeQs = range === '30d' ? '' : `?range=${range}`;
-
-  const data = await apiFetch<PersonDetailResponse>(
+const getPerson = cache((projectId: number, personId: string, range: Range) =>
+  apiFetch<PersonDetailResponse>(
     `/api/projects/${projectId}/people/${encodeURIComponent(personId)}`,
-    { query: { range } },
-  );
+    { query: { range } satisfies RangeQuery },
+  ),
+);
+
+async function load({ params, searchParams }: Props) {
+  const [{ projectId, base }, { personId: rawId }, sp] = await Promise.all([
+    getProjectContext(params),
+    params,
+    searchParams,
+  ]);
+  const range = parseRange(sp.range);
+  const data = await getPerson(projectId, decodeURIComponent(rawId), range);
+  return { base, range, data };
+}
+
+export async function generateMetadata(props: Props): Promise<Metadata> {
+  const { person: p } = (await load(props)).data;
+  return { title: personLabel(p.personId, p.userId, p.traits) };
+}
+
+export default async function PersonPage(props: Props) {
+  const { base, range, data } = await load(props);
+  const rangeQs = rangeQuery(range);
   const p = data.person;
   const label = personLabel(p.personId, p.userId, p.traits);
   const traits = Object.entries(p.traits).filter(([, v]) => v !== null && v !== '');
@@ -39,13 +55,7 @@ export default async function PersonPage({
 
   return (
     <>
-      <Link
-        href={`${base}/people${rangeQs}`}
-        className="mb-3 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-      >
-        <ChevronLeft className="size-3.5" />
-        People
-      </Link>
+      <BackLink href={`${base}/people${rangeQs}`}>People</BackLink>
       <PageHeader
         title={
           <span className="flex items-center gap-3">
@@ -66,10 +76,11 @@ export default async function PersonPage({
         }
       />
 
-      <section className="mb-5 grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-3 lg:grid-cols-6">
-        {[
-          { label: 'First seen', value: formatRelative(p.firstSeen) },
-          { label: 'Last seen', value: formatRelative(p.lastSeen) },
+      <StatStrip
+        className="sm:grid-cols-3 lg:grid-cols-6"
+        stats={[
+          { label: 'First seen', value: <Ago iso={p.firstSeen} /> },
+          { label: 'Last seen', value: <Ago iso={p.lastSeen} /> },
           { label: 'Sessions', value: formatCompact(p.sessions) },
           { label: 'Events', value: formatCompact(p.events) },
           { label: 'Clicks', value: formatCompact(p.clicks) },
@@ -81,12 +92,8 @@ export default async function PersonPage({
               </span>
             ),
           },
-        ].map((s) => (
-          <div key={s.label} className="bg-card px-4 py-3">
-            <Stat label={s.label} value={s.value} />
-          </div>
-        ))}
-      </section>
+        ]}
+      />
 
       <div className="grid gap-5 lg:grid-cols-3">
         <section className="min-w-0 lg:col-span-2">
@@ -103,14 +110,14 @@ export default async function PersonPage({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="font-medium">{formatDateTime(s.start)}</span>
+                      <LocalTime iso={s.start} className="font-medium" />
                       <span className="text-xs text-muted-foreground">
                         · {formatDuration(s.durationMs)}
                       </span>
                     </div>
                     <div className="mt-0.5 flex min-w-0 items-center gap-3">
                       <span className="truncate font-mono text-[11px] text-muted-foreground">
-                        entered {s.entryRoute || '—'}
+                        entered {s.entryRoute || EMPTY}
                       </span>
                       <SessionEnvironment session={s} />
                     </div>

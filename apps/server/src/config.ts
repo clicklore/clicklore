@@ -30,6 +30,11 @@ export interface Config {
   trustProxy: false | number | string[];
   /** Explicit path to the browser SDK IIFE bundle; resolved from the workspace when unset. */
   sdkBundlePath: string | undefined;
+  /**
+   * Run background jobs (AI element classification) in this process. With several instances,
+   * leave it on for one of them only.
+   */
+  backgroundJobs: boolean;
   ai: AiConfig;
 }
 
@@ -62,6 +67,7 @@ export function loadConfig(env: Env = process.env): Config {
     cookieSecure: bool(env, 'COOKIE_SECURE', false),
     trustProxy: trustProxy(env, 'TRUST_PROXY'),
     sdkBundlePath: env.SDK_BUNDLE_PATH || undefined,
+    backgroundJobs: bool(env, 'BACKGROUND_JOBS', true),
     ai: {
       apiKey: fireworksKey(env),
       baseUrl: url(env, 'FIREWORKS_BASE_URL', 'https://api.fireworks.ai/inference/v1'),

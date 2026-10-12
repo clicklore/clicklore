@@ -1,8 +1,7 @@
-import type { ProjectWithStatus } from '@clicklore/protocol/api';
 import type { Metadata } from 'next';
 import { LiveView } from '@/components/live/live-view';
-import { apiFetch } from '@/lib/api';
 import type { ProjectPageProps } from '@/lib/params';
+import { getProjectContext } from '@/lib/project';
 
 export const metadata: Metadata = { title: 'Live' };
 
@@ -13,8 +12,7 @@ const PLAYGROUND_URL =
     : (process.env.CLICKLORE_PLAYGROUND_URL ?? 'http://localhost:7003');
 
 export default async function LivePage({ params }: ProjectPageProps) {
-  const { projectId } = await params;
-  const project = await apiFetch<ProjectWithStatus>(`/api/projects/${projectId}`);
+  const { project } = await getProjectContext(params);
   return (
     <LiveView
       projectId={project.id}

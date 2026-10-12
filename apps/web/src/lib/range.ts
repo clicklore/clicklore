@@ -26,3 +26,14 @@ export function rangeLabel(range: Range): string {
       return 'last 90 days';
   }
 }
+
+/**
+ * Query string carrying the range (when it isn't the default) and `extra` params to another page:
+ * `rangeQuery('7d')` -> "?range=7d", `rangeQuery('30d')` -> "".
+ */
+export function rangeQuery(range: Range, extra?: Record<string, string>): string {
+  const params = new URLSearchParams(extra);
+  if (range !== DEFAULT_RANGE) params.set('range', range);
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}

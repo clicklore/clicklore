@@ -1,6 +1,7 @@
 import type { AssistantToolStep } from '@clicklore/protocol/api';
+import type { FastifyBaseLogger } from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
-import type { ChatRequest, ChatResult, StreamEvent, ToolCall } from '../ai/fireworks';
+import type { ChatRequest, ChatResult, StreamEvent, ToolCall } from '../ai/model';
 import type { AiService } from '../ai/service';
 import type { ToolContext } from '../ai/tools';
 import type { ClickHouseClient } from '../clickhouse/client';
@@ -12,9 +13,12 @@ interface ScriptedRound {
 }
 
 /** An AiService double that plays back one scripted model round per `stream` call. */
-function scriptedAi(rounds: ScriptedRound[]) {
+function scriptedAi(rounds: ScriptedRound[], budget = { ok: true }) {
   const requests: ChatRequest[] = [];
   const ai = {
+    async withinBudget() {
+      return budget.ok;
+    },
     async *stream(
       _meta: unknown,
       request: ChatRequest,
@@ -35,10 +39,19 @@ function scriptedAi(rounds: ScriptedRound[]) {
   return { ai: ai as unknown as AiService, requests };
 }
 
+const silentLog = { warn: () => undefined } as unknown as FastifyBaseLogger;
+
 /** ClickHouse double: every query returns the same rows. */
 function fakeTools(rows: unknown[] = [{ n: 42, n_people: 7 }]): ToolContext {
   const ch = { query: async () => ({ json: async () => rows }) } as unknown as ClickHouseClient;
-  return { ch, projectId: 1, now: Date.UTC(2026, 9, 10, 12), areas: async () => new Map() };
+  return {
+    ch,
+    query: {},
+    log: silentLog,
+    projectId: 1,
+    now: Date.UTC(2026, 9, 10, 12),
+    areas: async () => new Map(),
+  };
 }
 
 const call = (name: string, args: unknown, id = 'c1'): ToolCall => ({
@@ -148,6 +161,36 @@ describe('runAgent', () => {
     expect(requests.at(-1)?.tools).toBeUndefined();
     expect(requests.slice(0, -1).every((r) => r.tools !== undefined)).toBe(true);
     expect(result.content).toBe('Here is what I found.');
+  });
+
+  it('runs at most the tool-call cap and answers the rest with a note', async () => {
+    const many = Array.from({ length: 15 }, (_, i) => call('list_routes', {}, `c${i}`));
+    const { steps, requests } = await run([{ calls: many }, { text: ['Done.'] }], fakeTools([]));
+    expect(steps).toHaveLength(12);
+    const replies = requests[1]!.messages.filter((m) => m.role === 'tool');
+    expect(replies).toHaveLength(15);
+    expect(replies.at(-1)?.content).toMatch(/limit reached/);
+  });
+
+  it('stops calling tools once the budget runs out mid-question', async () => {
+    const budget = { ok: true };
+    const { ai, requests } = scriptedAi(
+      [{ calls: [call('list_routes', {})] }, { text: ['Partial answer.'] }],
+      budget,
+    );
+    budget.ok = false;
+    const result = await runAgent({
+      ai,
+      tools: fakeTools([]),
+      messages: [{ role: 'user', content: 'Which pages?' }],
+      affinity: 't',
+      signal: new AbortController().signal,
+      onStep: () => undefined,
+      onDelta: () => undefined,
+    });
+    expect(requests[0]?.tools).toBeDefined();
+    expect(requests[1]?.tools).toBeUndefined();
+    expect(result.content).toBe('Partial answer.');
   });
 
   it('answers with a fallback when the model returns nothing', async () => {

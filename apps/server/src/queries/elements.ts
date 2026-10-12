@@ -11,7 +11,13 @@ import { describe, loadDescriptors } from './element-lookup';
 import { pageTotal } from './paging';
 import { boundedInt, optionalText } from './params';
 import type { DayRange } from './range';
-import { FRICTION_SUMS, type FrictionSumRow, frictionCounts, ROLLUP_RANGE } from './sql';
+import {
+  FRICTION_SUMS,
+  FRICTION_TOTAL,
+  type FrictionSumRow,
+  frictionCounts,
+  ROLLUP_RANGE,
+} from './sql';
 
 export interface ElementsParams {
   filter: ElementFilter;
@@ -121,8 +127,7 @@ export async function queryElements(
       uniqMerge(viewers) AS n_viewers,
       if(n_viewers = 0, 0, least(n_people / n_viewers, 1)) AS usage_rate,
       ${FRICTION_SUMS},
-      f_rage_click + f_dead_click + f_error_click + f_failed_action + f_slow_interaction + f_field_error
-        AS friction_total,
+      ${FRICTION_TOTAL} AS friction_total,
       uniqMerge(friction_people) AS n_friction_people,
       min(first_ts) AS first_ts,
       max(last_ts) AS last_ts

@@ -1,7 +1,10 @@
+import 'server-only';
 import { headers } from 'next/headers';
 import { notFound, redirect, unstable_rethrow } from 'next/navigation';
+import { readApiError } from './api-error';
+import { loginHref, PATH_HEADER } from './login';
 
-/** Base URL of the Clicklore API as seen from the Next.js server. */
+/** Base URL of the Clicklore API as seen from the Next.js server (read at runtime). */
 export const API_URL = process.env.CLICKLORE_API_URL ?? 'http://localhost:7001';
 
 /** Public ingest host used in install snippets (what browsers will call). */
@@ -12,17 +15,6 @@ type QueryValue = string | number | boolean | null | undefined;
 export interface ApiFetchInit extends Omit<RequestInit, 'body'> {
   query?: Record<string, QueryValue>;
   body?: unknown;
-}
-
-export class ApiError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'ApiError';
-  }
 }
 
 export function withQuery(path: string, query?: Record<string, QueryValue>): string {
@@ -37,14 +29,13 @@ export function withQuery(path: string, query?: Record<string, QueryValue>): str
 }
 
 /**
- * Fetches the Clicklore API from a Server Component / Server Action, forwarding the user's cookie.
- * 401 redirects to /login, 404 renders the closest not-found boundary.
+ * Calls the API from a Server Component / Server Action with the user's cookie. A 401 redirects to
+ * /login (back to the current page afterwards); everything else is left to the caller.
  */
-export async function apiFetch<T>(path: string, init: ApiFetchInit = {}): Promise<T> {
+async function request(path: string, init: ApiFetchInit): Promise<Response> {
   const { query, body, headers: extraHeaders, ...rest } = init;
   const incoming = await headers();
   const cookie = incoming.get('cookie');
-
   const res = await fetch(`${API_URL}${withQuery(path, query)}`, {
     ...rest,
     cache: 'no-store',
@@ -56,21 +47,22 @@ export async function apiFetch<T>(path: string, init: ApiFetchInit = {}): Promis
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (res.status === 401) redirect(loginHref(incoming.get(PATH_HEADER)));
+  return res;
+}
 
-  if (res.status === 401) redirect('/login');
-  if (res.status === 404) notFound();
-  if (!res.ok) {
-    const payload = (await res.json().catch(() => null)) as {
-      error?: { code?: string; message?: string };
-    } | null;
-    throw new ApiError(
-      res.status,
-      payload?.error?.code ?? 'api_error',
-      payload?.error?.message ?? `API request failed (${res.status})`,
-    );
-  }
+/** JSON body of a successful response (`undefined` for 204). */
+async function json<T>(res: Response): Promise<T> {
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+/** API call that must succeed: 404 renders the closest not-found boundary, other errors throw. */
+export async function apiFetch<T>(path: string, init: ApiFetchInit = {}): Promise<T> {
+  const res = await request(path, init);
+  if (res.status === 404) notFound();
+  if (!res.ok) throw await readApiError(res, `API request failed (${res.status})`);
+  return json<T>(res);
 }
 
 /**
@@ -82,18 +74,8 @@ export async function apiFetchOptional<T>(
   init: ApiFetchInit = {},
 ): Promise<T | null> {
   try {
-    const { query, ...rest } = init;
-    const incoming = await headers();
-    const cookie = incoming.get('cookie');
-    const res = await fetch(`${API_URL}${withQuery(path, query)}`, {
-      ...rest,
-      body: undefined,
-      cache: 'no-store',
-      headers: { accept: 'application/json', ...(cookie ? { cookie } : {}) },
-    });
-    if (res.status === 401) redirect('/login');
-    if (!res.ok) return null;
-    return (await res.json()) as T;
+    const res = await request(path, init);
+    return res.ok ? await json<T>(res) : null;
   } catch (error) {
     // redirect() and friends work by throwing; let them through.
     unstable_rethrow(error);

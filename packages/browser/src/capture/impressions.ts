@@ -10,28 +10,32 @@ const SCAN_DELAY_MS = 250;
 /**
  * Records which interactive elements users actually saw, once per page view. This is what turns
  * click counts into usage rates and makes "nobody uses this" distinguishable from "nobody sees this".
+ *
+ * Reported when the page ends and whenever the tab is hidden (a hidden mobile tab may be discarded
+ * without ending), each element at most once per page view.
  */
 export const impressions: Module = (ctx: Ctx) => {
   if (typeof IntersectionObserver === 'undefined' || typeof MutationObserver === 'undefined') {
     return () => undefined;
   }
 
-  let seen = new Set<string>();
+  /** Seen and not reported yet, with their ids (refreshed when the route arrives late). */
+  let seen = new Map<Element, string>();
+  let reported = new Set<string>();
   let observed = new WeakSet<Element>();
   let pending: Element[] = [];
   let scanTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const io = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting || entry.intersectionRatio < VISIBLE_RATIO) continue;
-        io.unobserve(entry.target);
-        if (seen.size >= LIMITS.maxImpressionsPerEvent) continue;
-        seen.add(ctx.ref(entry.target).el);
-      }
-    },
-    { threshold: VISIBLE_RATIO },
-  );
+  function onEntries(entries: IntersectionObserverEntry[]) {
+    for (const entry of entries) {
+      if (!entry.isIntersecting || entry.intersectionRatio < VISIBLE_RATIO) continue;
+      io.unobserve(entry.target);
+      if (seen.size + reported.size >= LIMITS.maxImpressionsPerEvent) continue;
+      seen.set(entry.target, ctx.ref(entry.target).el);
+    }
+  }
+
+  const io = new IntersectionObserver(onEntries, { threshold: VISIBLE_RATIO });
 
   function observe(el: Element) {
     if (observed.has(el) || isIgnored(el)) return;
@@ -51,6 +55,19 @@ export const impressions: Module = (ctx: Ctx) => {
     for (const root of roots) if (root.isConnected) scan(root);
   }
 
+  function report() {
+    // Visibility changes the observer has not delivered yet.
+    onEntries(io.takeRecords());
+    const els: string[] = [];
+    for (const id of seen.values()) {
+      if (reported.has(id)) continue;
+      reported.add(id);
+      els.push(id);
+    }
+    seen = new Map();
+    if (els.length > 0) ctx.emit({ t: 'im', els });
+  }
+
   const mo = new MutationObserver((records) => {
     for (const record of records) {
       for (const node of record.addedNodes) if (node instanceof Element) pending.push(node);
@@ -63,14 +80,15 @@ export const impressions: Module = (ctx: Ctx) => {
     start() {
       // Elements that persist across SPA navigations (nav bars) count again on the new page.
       io.disconnect();
-      seen = new Set();
+      seen = new Map();
+      reported = new Set();
       observed = new WeakSet();
       scan(document);
     },
-    end() {
-      flushPending();
-      if (seen.size > 0) ctx.emit({ t: 'im', els: [...seen] });
-      seen = new Set();
+    hidden: report,
+    end: report,
+    route() {
+      for (const el of seen.keys()) seen.set(el, ctx.ref(el).el);
     },
   });
 

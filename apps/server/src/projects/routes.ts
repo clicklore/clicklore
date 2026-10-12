@@ -6,7 +6,7 @@ import { badRequest, forbidden } from '../http/errors';
 import { asBody, optionalString, requiredString } from '../http/validate';
 import { isValidOriginEntry } from '../ingest/origins';
 import type { ProjectKeyCache } from '../ingest/project-keys';
-import type { RequireProjectAccess } from './access';
+import { accessOf } from './access';
 import type { ProjectService } from './service';
 import { withStatus } from './status';
 
@@ -14,17 +14,14 @@ export interface ProjectDeps {
   ch: ClickHouseClient;
   authenticator: Authenticator;
   projects: ProjectService;
-  requireProjectAccess: RequireProjectAccess;
   keys: ProjectKeyCache;
 }
 
 const MAX_ORIGINS = 50;
 
+/** `GET /api/projects` and `POST /api/projects`: not tied to one project, so outside the scope. */
 export async function projectRoutes(app: FastifyInstance, deps: ProjectDeps): Promise<void> {
-  const { ch, authenticator, projects, requireProjectAccess, keys } = deps;
-
-  const one = async (project: Project): Promise<ProjectWithStatus> =>
-    (await withStatus(ch, [project]))[0]!;
+  const { ch, authenticator, projects } = deps;
 
   app.get('/api/projects', async (request, reply) => {
     const user = await authenticator.requireUser(request, reply);
@@ -44,35 +41,41 @@ export async function projectRoutes(app: FastifyInstance, deps: ProjectDeps): Pr
     if (!target || !allowed.includes(target)) {
       throw forbidden('You need to be an owner or admin of the workspace to create projects');
     }
-    return reply.status(201).send(await one(await projects.create(target, name)));
+    return reply.status(201).send(await withOneStatus(ch, await projects.create(target, name)));
   });
+}
 
-  app.get('/api/projects/:id', async (request, reply) => {
-    const { project } = await requireProjectAccess(request, reply);
-    return one(project);
-  });
+/** `/api/projects/:id` itself; registered inside the project scope. */
+export async function projectItemRoutes(app: FastifyInstance, deps: ProjectDeps): Promise<void> {
+  const { ch, projects, keys } = deps;
 
-  app.patch('/api/projects/:id', async (request, reply) => {
-    const { project } = await requireProjectAccess(request, reply, 'admin');
+  app.get('/api/projects/:id', async (request) => withOneStatus(ch, accessOf(request).project));
+
+  app.patch('/api/projects/:id', { config: { minRole: 'admin' } }, async (request) => {
+    const { project } = accessOf(request);
     const body = asBody(request.body);
     const name = optionalString(body, 'name', 1, 100);
     const allowedOrigins =
       body.allowedOrigins === undefined ? undefined : parseOrigins(body.allowedOrigins);
-    if (name === undefined && allowedOrigins === undefined) return one(project); // nothing to change
+    if (name === undefined && allowedOrigins === undefined) return withOneStatus(ch, project); // nothing to change
     const updated = await projects.update(project.id, {
       ...(name !== undefined && { name }),
       ...(allowedOrigins !== undefined && { allowedOrigins }),
     });
     keys.invalidateProject(project.id);
-    return one(updated);
+    return withOneStatus(ch, updated);
   });
 
-  app.post('/api/projects/:id/rotate-key', async (request, reply) => {
-    const { project } = await requireProjectAccess(request, reply, 'admin');
+  app.post('/api/projects/:id/rotate-key', { config: { minRole: 'admin' } }, async (request) => {
+    const { project } = accessOf(request);
     const updated = await projects.rotateKey(project.id);
     keys.invalidateProject(project.id);
-    return one(updated);
+    return withOneStatus(ch, updated);
   });
+}
+
+async function withOneStatus(ch: ClickHouseClient, project: Project): Promise<ProjectWithStatus> {
+  return (await withStatus(ch, [project]))[0]!;
 }
 
 function parseOrigins(value: unknown): string[] {

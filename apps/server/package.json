@@ -8,7 +8,8 @@
     "build": "tsdown",
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --exclude \"**/*.int.test.ts\"",
+    "test:int": "vitest run int.test",
     "db:generate": "drizzle-kit generate",
     "migrate": "tsx src/migrate.ts",
     "seed": "tsx src/seed.ts"

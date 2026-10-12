@@ -6,7 +6,8 @@ import { runMigrations } from './migrations';
 
 loadDotEnv();
 const config = loadConfig();
-const pg = createPostgres(config.databaseUrl, { max: 1 });
+// two connections: one holds the migration lock while the other runs the migrations
+const pg = createPostgres(config.databaseUrl, { max: 2 });
 const ch = createClickHouse(config.clickhouse);
 try {
   const applied = await runMigrations(pg, ch);

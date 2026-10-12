@@ -24,6 +24,10 @@ interface KpiRow {
   p_friction: number;
 }
 
+/**
+ * Which time span each part of the Overview covers. With `range=24h` they differ: the KPIs cover
+ * exactly the last 24 hours, the chart and the top lists the two UTC days that window touches.
+ */
 interface SeriesRow {
   day: string;
   n_people: number;
@@ -54,8 +58,17 @@ export async function queryOverview(
     queryPages(ch, projectId, range, 5),
   ]);
 
+  const { prevStart, start, end } = range.window;
   return {
     range: { from: range.from, to: range.to },
+    windows: {
+      kpis: {
+        previousStart: new Date(prevStart).toISOString(),
+        start: new Date(start).toISOString(),
+        end: new Date(end).toISOString(),
+      },
+      lists: { from: range.from, to: range.to },
+    },
     kpis,
     series: fillDays(
       range.days,
@@ -74,10 +87,18 @@ export async function queryOverview(
   };
 }
 
+const HOUR_MS = 3_600_000;
+const floorHour = (ms: number) => ms - (ms % HOUR_MS);
+const ceilHour = (ms: number) => floorHour(ms + HOUR_MS - 1);
+
 /**
- * KPIs over exact windows from raw events: current [start, end) vs previous [prevStart, start).
- * Daily rollups cannot express partial days, which made deltas compare a partial today against
- * full days.
+ * KPIs over exact windows: current [start, end) vs previous [prevStart, start). Daily rollups
+ * cannot express partial days, which made deltas compare a partial today against full days.
+ *
+ * Whole hours come from `project_hourly`. When the window edges are not on the hour (the presets
+ * end "now"), the partial hours at the three edges (prevStart, start, end) are read from raw
+ * events and merged into the same uniq states, so people and sessions stay distinct counts
+ * across both sources. At most three hours of raw events are scanned, whatever the range.
  */
 async function queryKpis(
   ch: ClickHouseClient,
@@ -87,23 +108,43 @@ async function queryKpis(
   const [row] = await select<KpiRow>(
     ch,
     `SELECT
-       uniqIf(person_hash, ts >= {start:DateTime64(3, 'UTC')}) AS c_people,
-       uniqIf(person_hash, ts < {start:DateTime64(3, 'UTC')}) AS p_people,
-       uniqIf(session_id, ts >= {start:DateTime64(3, 'UTC')}) AS c_sessions,
-       uniqIf(session_id, ts < {start:DateTime64(3, 'UTC')}) AS p_sessions,
-       countIf(type = 'click' AND ts >= {start:DateTime64(3, 'UTC')}) AS c_clicks,
-       countIf(type = 'click' AND ts < {start:DateTime64(3, 'UTC')}) AS p_clicks,
-       countIf(type IN (${FRICTION_IN}) AND ts >= {start:DateTime64(3, 'UTC')}) AS c_friction,
-       countIf(type IN (${FRICTION_IN}) AND ts < {start:DateTime64(3, 'UTC')}) AS p_friction
-     FROM events
-     WHERE project_id = {project:UInt32}
-       AND toDate(ts) BETWEEN toDate({prevStart:DateTime64(3, 'UTC')}) AND toDate({end:DateTime64(3, 'UTC')})
-       AND ts >= {prevStart:DateTime64(3, 'UTC')} AND ts < {end:DateTime64(3, 'UTC')}
-       AND type != 'impressions'`,
+       uniqMergeIf(people, cur) AS c_people,
+       uniqMergeIf(people, NOT cur) AS p_people,
+       uniqMergeIf(sessions, cur) AS c_sessions,
+       uniqMergeIf(sessions, NOT cur) AS p_sessions,
+       sumIf(clicks, cur) AS c_clicks,
+       sumIf(clicks, NOT cur) AS p_clicks,
+       sumIf(friction, cur) AS c_friction,
+       sumIf(friction, NOT cur) AS p_friction
+     FROM (
+       SELECT hour >= {start:DateTime64(3, 'UTC')} AS cur,
+              people, sessions, toUInt64(clicks) AS clicks, toUInt64(friction) AS friction
+       FROM project_hourly
+       WHERE project_id = {project:UInt32}
+         AND hour >= {prevWhole:DateTime64(3, 'UTC')} AND hour < {endWhole:DateTime64(3, 'UTC')}
+         AND NOT (hour >= {splitFrom:DateTime64(3, 'UTC')} AND hour < {splitTo:DateTime64(3, 'UTC')})
+       UNION ALL
+       SELECT ts >= {start:DateTime64(3, 'UTC')} AS cur,
+              uniqStateIf(person_hash, type != 'impressions') AS people,
+              uniqStateIf(session_id, type != 'impressions') AS sessions,
+              countIf(type = 'click') AS clicks,
+              countIf(type IN (${FRICTION_IN})) AS friction
+       FROM events
+       WHERE project_id = {project:UInt32}
+         AND ((ts >= {prevStart:DateTime64(3, 'UTC')} AND ts < {prevWhole:DateTime64(3, 'UTC')})
+           OR (ts >= {splitFrom:DateTime64(3, 'UTC')} AND ts < {splitTo:DateTime64(3, 'UTC')})
+           OR (ts >= {endWhole:DateTime64(3, 'UTC')} AND ts < {end:DateTime64(3, 'UTC')}))
+       GROUP BY cur
+     )`,
     {
       project: projectId,
       prevStart: msToChTime(window.prevStart),
+      prevWhole: msToChTime(ceilHour(window.prevStart)),
       start: msToChTime(window.start),
+      // the hour the windows meet in, split between them at `start`
+      splitFrom: msToChTime(floorHour(window.start)),
+      splitTo: msToChTime(ceilHour(window.start)),
+      endWhole: msToChTime(floorHour(window.end)),
       end: msToChTime(window.end),
     },
   );

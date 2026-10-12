@@ -1,9 +1,7 @@
-import type { ProjectsResponse } from '@clicklore/protocol/api';
 import { redirect } from 'next/navigation';
-import { apiFetch } from '@/lib/api';
+import { getProjects } from '@/lib/project';
 
 export default async function Home() {
-  const { projects } = await apiFetch<ProjectsResponse>('/api/projects');
-  const first = projects[0];
+  const first = (await getProjects())[0];
   redirect(first ? `/p/${first.id}` : '/onboarding');
 }

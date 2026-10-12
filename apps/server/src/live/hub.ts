@@ -1,4 +1,9 @@
-import type { LiveEvent, LivePresence, LiveSnapshot } from '@clicklore/protocol/api';
+import type {
+  LiveEvent,
+  LivePresence,
+  LivePresenceResponse,
+  LiveSnapshot,
+} from '@clicklore/protocol/api';
 import type { NormalizedBatch } from '../clickhouse/rows';
 import type { LiveDirectory } from './directory';
 import { actionPhrase, toLiveRow } from './events';
@@ -14,7 +19,7 @@ import type { LiveSource } from './source';
 
 export type LiveMessage =
   | { event: 'events'; data: { events: LiveEvent[] } }
-  | { event: 'presence'; data: { presence: LivePresence[] } };
+  | { event: 'presence'; data: LivePresenceResponse };
 
 export type LiveSink = (message: LiveMessage) => void;
 
@@ -37,6 +42,12 @@ export interface LiveHubOptions {
   /** per subscriber; the oldest events are dropped beyond this */
   maxQueue?: number;
   presenceWindowMs?: number;
+  /** sessions tracked per watched project; the least recently active are dropped beyond this */
+  maxPresence?: number;
+  /** sessions listed per presence frame (the most recent) */
+  presenceLimit?: number;
+  /** minimum time between presence frames */
+  presenceIntervalMs?: number;
   snapshotSize?: number;
   maxPerProject?: number;
   maxPerUser?: number;
@@ -58,8 +69,10 @@ interface PresenceEntry extends LivePresence {
 
 interface ProjectState {
   subscribers: Set<Subscriber>;
+  /** by session id, least recently active first */
   presence: Map<string, PresenceEntry>;
   presenceVersion: number;
+  presenceSentMs: number;
   timer: ReturnType<typeof setInterval>;
 }
 
@@ -69,6 +82,9 @@ export class LiveHub {
   private readonly flushMs: number;
   private readonly maxQueue: number;
   private readonly presenceWindowMs: number;
+  private readonly maxPresence: number;
+  private readonly presenceLimit: number;
+  private readonly presenceIntervalMs: number;
   private readonly snapshotSize: number;
   private readonly maxPerProject: number;
   private readonly maxPerUser: number;
@@ -83,6 +99,9 @@ export class LiveHub {
     this.flushMs = options.flushMs ?? 250;
     this.maxQueue = options.maxQueue ?? 2000;
     this.presenceWindowMs = options.presenceWindowMs ?? 5 * 60_000;
+    this.maxPresence = options.maxPresence ?? 500;
+    this.presenceLimit = options.presenceLimit ?? 200;
+    this.presenceIntervalMs = options.presenceIntervalMs ?? 1000;
     this.snapshotSize = options.snapshotSize ?? 100;
     this.maxPerProject = options.maxPerProject ?? 20;
     this.maxPerUser = options.maxPerUser ?? 10;
@@ -91,10 +110,10 @@ export class LiveHub {
   }
 
   /** Sessions active right now: from memory while someone watches the project, else from ClickHouse. */
-  async presence(projectId: number): Promise<LivePresence[]> {
+  async presence(projectId: number): Promise<LivePresenceResponse> {
     const state = this.projects.get(projectId);
-    if (state) return this.presenceList(state);
-    return this.source.presence(projectId, this.presenceWindowMs);
+    if (state) return this.presenceFrame(state);
+    return this.source.presence(projectId, this.presenceWindowMs, this.presenceLimit);
   }
 
   /** Number of open streams for a project (for tests and diagnostics). */
@@ -127,11 +146,14 @@ export class LiveHub {
     try {
       const [events, seeded] = await Promise.all([
         this.source.recent(projectId, this.snapshotSize),
-        existing ? Promise.resolve(null) : this.source.presence(projectId, this.presenceWindowMs),
+        existing
+          ? Promise.resolve(null)
+          : this.source.presence(projectId, this.presenceWindowMs, this.maxPresence),
       ]);
-      if (seeded) this.seedPresence(state, seeded);
+      if (seeded) this.seedPresence(state, seeded.presence);
+      const presence = this.presenceFrame(state);
       return {
-        snapshot: { events, presence: this.presenceList(state) },
+        snapshot: { events, presence: presence.presence, presenceTotal: presence.total },
         start: () => {
           if (closed) return;
           const known = new Set(events.map((e) => e.id));
@@ -173,6 +195,7 @@ export class LiveHub {
       subscribers: new Set(),
       presence: new Map(),
       presenceVersion: 0,
+      presenceSentMs: Number.NEGATIVE_INFINITY,
       timer: setInterval(() => this.flush(state), this.flushMs),
     };
     state.timer.unref?.();
@@ -205,8 +228,11 @@ export class LiveHub {
   }
 
   private flush(state: ProjectState): void {
-    this.expirePresence(state);
-    let presence: LivePresence[] | null = null;
+    const now = this.now();
+    this.expirePresence(state, now);
+    // Presence changes with nearly every event; it is re-sent at most once per interval.
+    const presenceDue = now - state.presenceSentMs >= this.presenceIntervalMs;
+    let presence: LivePresenceResponse | null = null;
     for (const subscriber of state.subscribers) {
       if (!subscriber.started) continue;
       if (subscriber.queue.length > 0) {
@@ -214,12 +240,13 @@ export class LiveHub {
         subscriber.queue = [];
         this.send(subscriber, { event: 'events', data: { events } });
       }
-      if (subscriber.presenceVersion !== state.presenceVersion) {
-        presence ??= this.presenceList(state);
+      if (presenceDue && subscriber.presenceVersion !== state.presenceVersion) {
+        presence ??= this.presenceFrame(state);
         subscriber.presenceVersion = state.presenceVersion;
-        this.send(subscriber, { event: 'presence', data: { presence } });
+        this.send(subscriber, { event: 'presence', data: presence });
       }
     }
+    if (presence) state.presenceSentMs = now;
   }
 
   private send(subscriber: Subscriber, message: LiveMessage): void {
@@ -231,12 +258,24 @@ export class LiveHub {
   }
 
   private seedPresence(state: ProjectState, sessions: LivePresence[]): void {
-    for (const p of sessions) {
-      const lastMs = Date.parse(p.lastTs);
-      const current = state.presence.get(p.sessionId);
-      if (!current || current.lastMs < lastMs) state.presence.set(p.sessionId, { ...p, lastMs });
+    const oldestFirst = sessions
+      .map((p) => ({ ...p, lastMs: Date.parse(p.lastTs) }))
+      .sort((a, b) => a.lastMs - b.lastMs);
+    for (const entry of oldestFirst) {
+      const current = state.presence.get(entry.sessionId);
+      if (!current || current.lastMs < entry.lastMs) this.setPresence(state, entry);
     }
     state.presenceVersion++;
+  }
+
+  /** Inserts as the most recently active session, dropping the least recent beyond the cap. */
+  private setPresence(state: ProjectState, entry: PresenceEntry): void {
+    state.presence.delete(entry.sessionId);
+    state.presence.set(entry.sessionId, entry);
+    if (state.presence.size > this.maxPresence) {
+      const oldest = state.presence.keys().next();
+      if (!oldest.done) state.presence.delete(oldest.value);
+    }
   }
 
   private touchPresence(state: ProjectState, event: LiveEvent): void {
@@ -245,7 +284,7 @@ export class LiveHub {
     if (entry && entry.lastMs > lastMs) {
       entry.events++;
     } else {
-      state.presence.set(event.sessionId, {
+      this.setPresence(state, {
         sessionId: event.sessionId,
         personId: event.personId,
         userId: event.userId,
@@ -260,8 +299,8 @@ export class LiveHub {
     state.presenceVersion++;
   }
 
-  private expirePresence(state: ProjectState): void {
-    const cutoff = this.now() - this.presenceWindowMs;
+  private expirePresence(state: ProjectState, now: number): void {
+    const cutoff = now - this.presenceWindowMs;
     let removed = false;
     for (const [sessionId, entry] of state.presence) {
       if (entry.lastMs < cutoff) {
@@ -272,9 +311,11 @@ export class LiveHub {
     if (removed) state.presenceVersion++;
   }
 
-  private presenceList(state: ProjectState): LivePresence[] {
-    return [...state.presence.values()]
+  private presenceFrame(state: ProjectState): LivePresenceResponse {
+    const presence = [...state.presence.values()]
       .sort((a, b) => b.lastMs - a.lastMs)
+      .slice(0, this.presenceLimit)
       .map(({ lastMs: _lastMs, ...p }) => p);
+    return { presence, total: state.presence.size };
   }
 }

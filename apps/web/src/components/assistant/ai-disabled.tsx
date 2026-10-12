@@ -5,9 +5,12 @@ import { CodeBlock } from '@/components/settings/code-block';
 /** Shown instead of AI features when the API has no model credentials (or can't be reached). */
 export function AiDisabled({
   reachable,
+  model,
   compact = false,
 }: {
   reachable: boolean;
+  /** model id from the AI status (e.g. "accounts/fireworks/models/…"), when the server names one */
+  model: string | null;
   compact?: boolean;
 }) {
   if (!reachable) {
@@ -25,8 +28,10 @@ export function AiDisabled({
       title="AI isn't configured on this server"
       description={
         <>
-          Clicklore uses DeepSeek V4.1 Flash on Fireworks for the assistant, feature areas and input
-          themes. Give the API a key and restart it.
+          Clicklore uses{' '}
+          {model ? <span className="font-mono text-xs">{model.split('/').pop()}</span> : 'a model'}{' '}
+          on Fireworks for the assistant, feature areas and input themes. Give the API a key and
+          restart it.
         </>
       }
       action={

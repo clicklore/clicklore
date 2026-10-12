@@ -1,12 +1,13 @@
 'use client';
 
-import type { InputThemesResponse } from '@clicklore/protocol/api';
+import type { InputThemesResponse, Range } from '@clicklore/protocol/api';
 import { CircleAlert, RotateCcw, Sparkles } from 'lucide-react';
 import { useState } from 'react';
+import { Ago } from '@/components/time';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { clientApi } from '@/lib/client-api';
-import { formatCompact, formatRelative } from '@/lib/format';
+import { formatCompact } from '@/lib/format';
 
 type State =
   | { status: 'idle' }
@@ -21,9 +22,9 @@ export function InputThemes({
   range,
   disabled,
 }: {
-  projectId: string;
+  projectId: number;
   elementId: string;
-  range: string;
+  range: Range;
   disabled: boolean;
 }) {
   const [state, setState] = useState<State>({ status: 'idle' });
@@ -137,8 +138,8 @@ function ThemeCards({ data }: { data: InputThemesResponse }) {
         ))}
       </div>
       <p className="mt-3 text-[11px] text-muted-foreground">
-        Generated {formatRelative(data.generatedAt)} by {data.model.split('/').pop()} · themes
-        refresh at most once an hour.
+        Generated <Ago iso={data.generatedAt} /> by {data.model.split('/').pop()} · themes refresh
+        at most once an hour.
       </p>
     </>
   );

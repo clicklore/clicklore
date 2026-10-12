@@ -1,9 +1,9 @@
 import { fileURLToPath } from 'node:url';
-import type { AnnotateOptions } from './options';
+import { type AnnotateOptions, type LoaderOptions, toLoaderOptions } from './options';
 
 interface LoaderItem {
   loader: string;
-  options: { root: string };
+  options: LoaderOptions;
 }
 
 type WebpackHook = (
@@ -12,26 +12,31 @@ type WebpackHook = (
   context: unknown,
 ) => Record<string, unknown>;
 
+/** Files Next compiles that can contain JSX; the loader applies `include`/`exclude` itself. */
+const TURBOPACK_GLOBS = ['*.tsx', '*.jsx', '*.js', '*.mjs'];
+const WEBPACK_TEST = /\.(?:[jt]sx|m?js)$/;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Adds the loader to a Turbopack rule. A fresh rule skips foreign (node_modules) files; existing
+ * rules keep their condition so the user's own loaders still run where they did.
+ */
 function mergeRule(existing: unknown, loader: LoaderItem): unknown {
-  const condition = { not: 'foreign' };
+  const fresh = { condition: { not: 'foreign' }, loaders: [loader] };
   if (Array.isArray(existing)) {
     const shorthand = existing.every(
       (item) => typeof item === 'string' || (isRecord(item) && typeof item.loader === 'string'),
     );
     // Conditional rule collections need a separate rule so every file is annotated once.
-    return shorthand
-      ? { condition, loaders: [...existing, loader] }
-      : [...existing, { condition, loaders: [loader] }];
+    return shorthand ? [...existing, loader] : [...existing, fresh];
   }
-  const rule = isRecord(existing) ? existing : {};
+  if (!isRecord(existing)) return fresh;
   return {
-    ...rule,
-    condition: rule.condition === undefined ? condition : { all: [rule.condition, condition] },
-    loaders: [...(Array.isArray(rule.loaders) ? rule.loaders : []), loader],
+    ...existing,
+    loaders: [...(Array.isArray(existing.loaders) ? existing.loaders : []), loader],
   };
 }
 
@@ -42,7 +47,7 @@ export function withClicklore<T extends Record<string, unknown>>(
 ): T {
   const loader: LoaderItem = {
     loader: fileURLToPath(new URL('./loader.cjs', import.meta.url)),
-    options: { root: options.root ?? process.cwd() },
+    options: toLoaderOptions(options),
   };
   const turbopack = isRecord(nextConfig.turbopack) ? nextConfig.turbopack : {};
   const rules = isRecord(turbopack.rules) ? turbopack.rules : {};
@@ -55,8 +60,9 @@ export function withClicklore<T extends Record<string, unknown>>(
       ...turbopack,
       rules: {
         ...rules,
-        '*.tsx': mergeRule(rules['*.tsx'], loader),
-        '*.jsx': mergeRule(rules['*.jsx'], loader),
+        ...Object.fromEntries(
+          TURBOPACK_GLOBS.map((glob) => [glob, mergeRule(rules[glob], loader)]),
+        ),
       },
     },
     webpack(this: unknown, config: Record<string, unknown>, context: unknown) {
@@ -67,7 +73,7 @@ export function withClicklore<T extends Record<string, unknown>>(
         rules: [
           ...(Array.isArray(module.rules) ? module.rules : []),
           {
-            test: /\.[jt]sx$/,
+            test: WEBPACK_TEST,
             exclude: /node_modules/,
             enforce: 'pre',
             use: [loader],

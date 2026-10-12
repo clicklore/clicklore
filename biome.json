@@ -6,14 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": [
-      "**",
-      "!**/dist",
-      "!**/.next",
-      "!**/next-env.d.ts",
-      "!**/migrations/meta",
-      "!opencode.json"
-    ]
+    "includes": ["**", "!**/dist", "!**/.next", "!**/next-env.d.ts", "!**/migrations/meta"]
   },
   "formatter": {
     "enabled": true,

@@ -12,13 +12,18 @@ export interface ElementRef {
   lb?: string;
 }
 
-export interface LastClick {
+/** A click, as the likely cause of what follows it (errors, failed requests). */
+export interface Click {
   time: number;
   ref: ElementRef;
   /** set once an error was attributed to this click, so one click yields one error_click */
   errored: boolean;
+  /** failed requests attributed to this click so far */
   failures: number;
 }
+
+/** Why a page ended (or, for `restore`, came back from the back/forward cache). */
+export type NavReason = 'push' | 'replace' | 'pop' | 'unload' | 'restore';
 
 export interface PageInfo {
   seq: number;
@@ -30,7 +35,14 @@ export interface PageInfo {
 export interface PageHooks {
   start?(page: PageInfo): void;
   /** Runs before the page_leave event is emitted, while the ending page is still current. */
-  end?(page: PageInfo): void;
+  end?(page: PageInfo, reason: NavReason): void;
+  /**
+   * The tab was hidden and is about to be flushed. Mobile browsers may discard a hidden tab
+   * without any further event, so report what is already final.
+   */
+  hidden?(page: PageInfo): void;
+  /** The page's route arrived late (`setRoute`): ids computed under the old route are stale. */
+  route?(page: PageInfo): void;
 }
 
 /** Signals that something happened in response to a user action (used for dead-click detection). */
@@ -52,8 +64,13 @@ export interface Ctx {
   emit(event: EventInput): void;
   ref(el: Element): ElementRef;
   onPage(hooks: PageHooks): void;
-  lastClick: LastClick | null;
-  flush(mode: 'normal' | 'unload'): void;
+  /** Records a click as the cause of what follows; only the clicks module calls this. */
+  markClick(ref: ElementRef): void;
+  /**
+   * The last click if it happened at most `windowMs` ago. Take it when the effect starts (e.g. a
+   * request is sent), so a later click cannot steal the attribution.
+   */
+  recentClick(windowMs: number): Click | null;
 }
 
 export type Module = (ctx: Ctx) => () => void;

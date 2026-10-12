@@ -40,11 +40,13 @@ export const errors: Module = (ctx: Ctx) => {
   function report(raw: string, src?: string) {
     const m = clean(raw, LIMITS.maxMessageLength);
     if (!m || IGNORED.some((re) => re.test(m))) return;
-    if (seen.has(m) || seen.size >= MAX_ERRORS_PER_PAGE) return;
-    seen.add(m);
-    ctx.emit(src ? { t: 'er', m, src } : { t: 'er', m });
-    const click = ctx.lastClick;
-    if (click && !click.errored && Date.now() - click.time <= ERROR_CLICK_WINDOW_MS) {
+    if (!seen.has(m) && seen.size < MAX_ERRORS_PER_PAGE) {
+      seen.add(m);
+      ctx.emit(src ? { t: 'er', m, src } : { t: 'er', m });
+    }
+    // Not deduplicated per page like the error itself: every click that breaks counts.
+    const click = ctx.recentClick(ERROR_CLICK_WINDOW_MS);
+    if (click && !click.errored) {
       click.errored = true;
       ctx.emit({ t: 'ec', ...click.ref, m });
     }

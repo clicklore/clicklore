@@ -1,16 +1,43 @@
 {
   "$schema": "https://turborepo.com/schema.json",
   "ui": "stream",
+  "globalDependencies": ["tsconfig.base.json"],
+  "globalPassThroughEnv": [
+    "CI",
+    "DATABASE_URL",
+    "CLICKHOUSE_*",
+    "FIREWORKS_*",
+    "AI_*",
+    "BACKGROUND_JOBS",
+    "PORT",
+    "HOST",
+    "LOG_*",
+    "WEB_ORIGIN",
+    "COOKIE_SECURE",
+    "TRUST_PROXY",
+    "SDK_BUNDLE_PATH",
+    "CLICKLORE_*",
+    "VITE_*"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"]
+      "env": ["CLICKLORE_*", "NEXT_PUBLIC_*", "VITE_*"],
+      "outputs": ["dist/**", ".next/**", "!.next/cache/**", "!.next/dev/**"]
     },
     "typecheck": {
       "dependsOn": ["^build"]
     },
     "test": {
       "dependsOn": ["^build"]
+    },
+    "test:int": {
+      "dependsOn": ["^build"],
+      "cache": false
+    },
+    "e2e": {
+      "dependsOn": ["@clicklore/annotate#build", "@clicklore/browser#build"],
+      "cache": false
     },
     "dev": {
       "dependsOn": ["^build"],

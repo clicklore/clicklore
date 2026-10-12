@@ -1,21 +1,17 @@
-import type { PageRow, PagesResponse } from '@clicklore/protocol/api';
+import type { PageRow, PagesResponse, RangeQuery } from '@clicklore/protocol/api';
 import { FileText } from 'lucide-react';
 import type { Metadata } from 'next';
+import { DataTableCard } from '@/components/data-table';
 import { EmptyState } from '@/components/empty-state';
+import { MagnitudeBar } from '@/components/list-card';
 import { PageHeader } from '@/components/page-header';
 import { RangePicker } from '@/components/shell/range-picker';
 import { SortHeader } from '@/components/sort-header';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { apiFetch } from '@/lib/api';
-import { formatCompact, formatDuration } from '@/lib/format';
+import { EMPTY, formatCompact, formatDuration, formatInteger } from '@/lib/format';
 import { first, type ProjectPageProps } from '@/lib/params';
+import { getProjectContext } from '@/lib/project';
 import { parseRange } from '@/lib/range';
 import { cn } from '@/lib/utils';
 
@@ -32,14 +28,14 @@ const SORTS = {
 type SortKey = keyof typeof SORTS;
 
 export default async function PagesPage({ params, searchParams }: ProjectPageProps) {
-  const [{ projectId }, sp] = await Promise.all([params, searchParams]);
+  const [{ projectId, base }, sp] = await Promise.all([getProjectContext(params), searchParams]);
   const range = parseRange(sp.range);
   const sortParam = first(sp.sort);
   const sort: SortKey = sortParam && sortParam in SORTS ? (sortParam as SortKey) : 'views';
-  const pathname = `/p/${projectId}/pages`;
+  const pathname = `${base}/pages`;
 
   const data = await apiFetch<PagesResponse>(`/api/projects/${projectId}/pages`, {
-    query: { range },
+    query: { range } satisfies RangeQuery,
   });
   const rows = [...data.rows].sort((a, b) => SORTS[sort](b) - SORTS[sort](a));
   const maxViews = Math.max(1, ...rows.map((r) => r.views));
@@ -59,65 +55,57 @@ export default async function PagesPage({ params, searchParams }: ProjectPagePro
           description="Page views appear as soon as the SDK is installed."
         />
       ) : (
-        <div className="overflow-hidden rounded-lg border bg-card">
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead className="w-[34%] min-w-64">Route</TableHead>
-                <TableHead className="text-right">
-                  <SortHeader label="Views" value="views" {...sortProps} />
-                </TableHead>
-                <TableHead className="text-right">
-                  <SortHeader label="Visitors" value="visitors" {...sortProps} />
-                </TableHead>
-                <TableHead className="text-right">
-                  <SortHeader label="Avg. time" value="time" {...sortProps} />
-                </TableHead>
-                <TableHead className="hidden text-right md:table-cell">
-                  <SortHeader label="Scroll" value="scroll" {...sortProps} />
-                </TableHead>
-                <TableHead className="hidden text-right lg:table-cell">
-                  <SortHeader label="Quick backs" value="quickBacks" {...sortProps} />
-                </TableHead>
-                <TableHead className="text-right">
-                  <SortHeader label="Issues" value="friction" {...sortProps} />
-                </TableHead>
+        <DataTableCard>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="w-[34%] min-w-64">Route</TableHead>
+              <TableHead className="text-right">
+                <SortHeader label="Views" value="views" {...sortProps} />
+              </TableHead>
+              <TableHead className="text-right">
+                <SortHeader label="Visitors" value="visitors" {...sortProps} />
+              </TableHead>
+              <TableHead className="text-right">
+                <SortHeader label="Avg. time" value="time" {...sortProps} />
+              </TableHead>
+              <TableHead className="hidden text-right md:table-cell">
+                <SortHeader label="Scroll" value="scroll" {...sortProps} />
+              </TableHead>
+              <TableHead className="hidden text-right lg:table-cell">
+                <SortHeader label="Quick backs" value="quickBacks" {...sortProps} />
+              </TableHead>
+              <TableHead className="text-right">
+                <SortHeader label="Issues" value="friction" {...sortProps} />
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => (
+              <TableRow key={r.route}>
+                <TableCell className="relative max-w-0">
+                  <MagnitudeBar value={r.views / maxViews} tone="muted" />
+                  <span className="relative block truncate font-mono text-xs">{r.route}</span>
+                </TableCell>
+                <TableCell className="text-right font-medium tabular">
+                  {formatCompact(r.views)}
+                </TableCell>
+                <TableCell className="text-right tabular">{formatCompact(r.visitors)}</TableCell>
+                <TableCell className="text-right tabular text-muted-foreground">
+                  {r.avgDurationMs > 0 ? formatDuration(r.avgDurationMs) : EMPTY}
+                </TableCell>
+                <TableCell className="hidden md:table-cell">
+                  <ScrollDepth value={r.avgScrollDepth} />
+                </TableCell>
+                <TableCell className="hidden text-right tabular text-muted-foreground lg:table-cell">
+                  {formatCompact(r.quickBacks)}
+                </TableCell>
+                <TableCell className="text-right">
+                  <IssueCount friction={r.friction} errors={r.errors} />
+                </TableCell>
               </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((r) => (
-                <TableRow key={r.route}>
-                  <TableCell className="max-w-0">
-                    <div className="relative">
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-y-[-4px] left-[-6px] rounded bg-muted/70"
-                        style={{ width: `calc(${(r.views / maxViews) * 100}% + 6px)` }}
-                      />
-                      <span className="relative block truncate font-mono text-xs">{r.route}</span>
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-right font-medium tabular">
-                    {formatCompact(r.views)}
-                  </TableCell>
-                  <TableCell className="text-right tabular">{formatCompact(r.visitors)}</TableCell>
-                  <TableCell className="text-right tabular text-muted-foreground">
-                    {r.avgDurationMs > 0 ? formatDuration(r.avgDurationMs) : '–'}
-                  </TableCell>
-                  <TableCell className="hidden md:table-cell">
-                    <ScrollDepth value={r.avgScrollDepth} />
-                  </TableCell>
-                  <TableCell className="hidden text-right tabular text-muted-foreground lg:table-cell">
-                    {formatCompact(r.quickBacks)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <IssueCount friction={r.friction} errors={r.errors} />
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+            ))}
+          </TableBody>
+        </DataTableCard>
       )}
     </>
   );
@@ -139,13 +127,13 @@ function IssueCount({ friction, errors }: { friction: number; errors: number }) 
   const total = friction + errors;
   return (
     <span
-      title={`${friction} friction events, ${errors} errors`}
+      title={`${formatInteger(friction)} friction events, ${formatInteger(errors)} errors`}
       className={cn(
         'text-xs tabular',
         total > 0 ? 'font-medium text-friction' : 'text-muted-foreground',
       )}
     >
-      {total > 0 ? formatCompact(total) : '—'}
+      {total > 0 ? formatCompact(total) : EMPTY}
     </span>
   );
 }

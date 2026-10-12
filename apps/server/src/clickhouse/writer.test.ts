@@ -2,7 +2,7 @@ import { ClickHouseError } from '@clickhouse/client';
 import { describe, expect, it } from 'vitest';
 import { IngestService } from '../ingest/service';
 import type { ClickHouseClient } from './client';
-import type { EventRow } from './rows';
+import type { ElementDefRow, EventRow } from './rows';
 import {
   BackpressureError,
   InsertRejectedError,
@@ -13,19 +13,27 @@ import {
 
 type Row = Record<string, unknown>;
 
+interface InsertParams {
+  table: string;
+  values: Row[];
+  clickhouse_settings?: Record<string, unknown>;
+}
+
 /** Minimal stand-in for the ClickHouse client: records inserts and fails on demand. */
 function fakeClickHouse(fail: (table: string, rows: Row[], call: number) => Error | null) {
   const inserted: Record<string, Row[]> = {};
+  const params: InsertParams[] = [];
   let calls = 0;
   const ch = {
-    async insert({ table, values }: { table: string; values: Row[] }) {
+    async insert(insert: InsertParams) {
       calls++;
-      const error = fail(table, values, calls);
+      params.push(insert);
+      const error = fail(insert.table, insert.values, calls);
       if (error) throw error;
-      inserted[table] = [...(inserted[table] ?? []), ...values];
+      inserted[insert.table] = [...(inserted[insert.table] ?? []), ...insert.values];
     },
   };
-  return { ch: ch as unknown as ClickHouseClient, inserted, calls: () => calls };
+  return { ch: ch as unknown as ClickHouseClient, inserted, params, calls: () => calls };
 }
 
 const parseError = () =>
@@ -37,6 +45,22 @@ const parseError = () =>
 const outage = () => Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
 
 const event = (message: string) => ({ message }) as unknown as EventRow;
+const def = (id: number) => ({ element_id: id }) as unknown as ElementDefRow;
+
+const ctx = { projectId: 1, browser: 'Chrome', os: 'macOS', device: 'desktop', country: '' };
+
+/** A valid wire batch with one click on element `abc` and its definition. */
+function batchWithDef(now: number) {
+  return {
+    v: 1,
+    sdk: 'test',
+    at: now,
+    a: '5b1c3f2e-8f6a-4c1d-9e2b-1a2b3c4d5e6f',
+    s: '01a12400-0000-7000-8000-00000000abcd',
+    el: [{ id: 'abc', k: 'button', tag: 'button', l: 'Save' }],
+    e: [{ t: 'ck', ts: now, p: '/', el: 'abc' }],
+  };
+}
 
 describe('Writer', () => {
   it('classifies ClickHouse data errors', () => {
@@ -77,6 +101,18 @@ describe('Writer', () => {
     ]);
     expect((results[1] as PromiseRejectedResult).reason).toBeInstanceOf(InsertRejectedError);
     expect(fake.inserted.events?.map((r) => r.message).sort()).toEqual(['a1', 'a2', 'c1', 'd1']);
+    // all 4 (fails), a+b (fails), a (ok), then b is known bad without another insert, c+d (ok)
+    expect(fake.calls()).toBe(4);
+  });
+
+  it('bounds inserts server-side and keeps them synchronous', async () => {
+    const fake = fakeClickHouse(() => null);
+    const writer = new Writer(fake.ch, { intervalMs: 1, insertTimeoutMs: 8000 });
+    await writer.writeEvents([event('a')]);
+    expect(fake.params[0]?.clickhouse_settings).toMatchObject({
+      async_insert: 0,
+      max_execution_time: 8,
+    });
   });
 
   it('fails every waiter with StorageUnavailable on an outage, without a retry storm', async () => {
@@ -116,21 +152,52 @@ describe('Writer', () => {
     const writer = new Writer(fake.ch, { intervalMs: 5 });
     const service = new IngestService(writer);
     const now = Date.now();
-    const result = await service.ingest(
-      {
-        v: 1,
-        sdk: 'test',
-        at: now,
-        a: '5b1c3f2e-8f6a-4c1d-9e2b-1a2b3c4d5e6f',
-        s: '01a12400-0000-7000-8000-00000000abcd',
-        el: [{ id: 'abc', k: 'button', tag: 'button', l: 'Save' }],
-        e: [{ t: 'ck', ts: now, p: '/', el: 'abc' }],
-      },
-      { projectId: 1, browser: 'Chrome', os: 'macOS', device: 'desktop', country: '', now },
-    );
+    const result = await service.ingest(batchWithDef(now), { ...ctx, now });
     expect(result.accepted).toBe(1);
     expect(fake.inserted.events).toHaveLength(1);
     // the failed element definition is retried with backoff and lands eventually
     await expect.poll(() => fake.inserted.elements?.length ?? 0, { timeout: 3000 }).toBe(1);
+  });
+
+  it('reports background rows it drops when the queue is full', () => {
+    const ch = { insert: () => new Promise(() => undefined) } as unknown as ClickHouseClient;
+    const writer = new Writer(ch, { intervalMs: 1, maxRows: 1 });
+    const dropped: ElementDefRow[][] = [];
+    writer.setErrorHandler(() => undefined);
+    writer.writeElements(
+      Array.from({ length: 50_000 }, (_, i) => def(i + 1)),
+      (rows) => dropped.push(rows),
+    );
+    writer.writeElements([def(1), def(2)], (rows) => dropped.push(rows));
+    expect(dropped).toEqual([[def(1), def(2)]]);
+  });
+
+  it('re-queues an element definition after the writer dropped it during an outage', async () => {
+    let elementsDown = true;
+    const fake = fakeClickHouse((table) =>
+      table === 'elements' && elementsDown ? outage() : null,
+    );
+    const writer = new Writer(fake.ch, { intervalMs: 1 });
+    let dropped = 0;
+    writer.setErrorHandler((table, _error, _rows, isDropped) => {
+      if (table === 'elements' && isDropped) dropped++;
+    });
+    const service = new IngestService(writer);
+    const now = Date.now();
+
+    await service.ingest(batchWithDef(now), { ...ctx, now });
+    // retries with backoff, then gives up on the definition
+    await expect.poll(() => dropped, { timeout: 3000 }).toBe(1);
+    expect(fake.inserted.elements).toBeUndefined();
+
+    elementsDown = false;
+    await service.ingest(batchWithDef(now), { ...ctx, now });
+    await writer.flush();
+    expect(fake.inserted.elements).toHaveLength(1);
+
+    // once stored, the same definition is not written again
+    await service.ingest(batchWithDef(now), { ...ctx, now });
+    await writer.flush();
+    expect(fake.inserted.elements).toHaveLength(1);
   });
 });

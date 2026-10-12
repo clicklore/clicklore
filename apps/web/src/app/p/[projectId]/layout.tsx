@@ -1,5 +1,3 @@
-import type { MeResponse, ProjectsResponse } from '@clicklore/protocol/api';
-import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
 import { AskWidget } from '@/components/assistant/ask-widget';
 import { Logo } from '@/components/brand/logo';
@@ -8,7 +6,7 @@ import { MobileNav } from '@/components/shell/mobile-nav';
 import { ProjectSwitcher } from '@/components/shell/project-switcher';
 import { SidebarNav } from '@/components/shell/sidebar-nav';
 import { UserMenu } from '@/components/shell/user-menu';
-import { apiFetch } from '@/lib/api';
+import { getMe, getProjectContext, getProjects } from '@/lib/project';
 
 export default async function ProjectLayout({
   children,
@@ -17,15 +15,11 @@ export default async function ProjectLayout({
   children: React.ReactNode;
   params: Promise<{ projectId: string }>;
 }) {
-  const { projectId: raw } = await params;
-  const projectId = Number(raw);
-  if (!Number.isSafeInteger(projectId) || projectId <= 0) notFound();
-
-  const [me, { projects }] = await Promise.all([
-    apiFetch<MeResponse>('/api/auth/me'),
-    apiFetch<ProjectsResponse>('/api/projects'),
+  const [me, projects, { projectId }] = await Promise.all([
+    getMe(),
+    getProjects(),
+    getProjectContext(params),
   ]);
-  if (!projects.some((p) => p.id === projectId)) notFound();
 
   return (
     <div className="flex min-h-dvh">

@@ -2,7 +2,7 @@ import type { User } from '@clicklore/protocol/api';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { unauthorized } from '../http/errors';
 import type { AuthService, Session } from './service';
-import { sessionCookieName } from './tokens';
+import { SESSION_COOKIE_MAX_AGE_S, sessionCookieName } from './tokens';
 
 /** Resolves the signed-in user from the session cookie (memoised per request). */
 export class Authenticator {
@@ -10,16 +10,16 @@ export class Authenticator {
   private readonly cookieName: string;
 
   constructor(
-    private readonly auth: AuthService,
+    private readonly auth: Pick<AuthService, 'resolveSession'>,
     private readonly cookieSecure: boolean,
   ) {
     this.cookieName = sessionCookieName(cookieSecure);
   }
 
-  optionalUser(request: FastifyRequest, reply: FastifyReply): Promise<User | null> {
+  optionalUser(request: FastifyRequest, _reply: FastifyReply): Promise<User | null> {
     let pending = this.resolved.get(request);
     if (!pending) {
-      pending = this.resolve(request, reply);
+      pending = this.resolve(request);
       this.resolved.set(request, pending);
     }
     return pending;
@@ -31,13 +31,14 @@ export class Authenticator {
     return user;
   }
 
+  /** Issued once per login; see `SESSION_COOKIE_MAX_AGE_S` for why it is never re-issued. */
   setSessionCookie(reply: FastifyReply, session: Session): void {
     reply.setCookie(this.cookieName, session.token, {
       httpOnly: true,
       sameSite: 'lax',
       secure: this.cookieSecure,
       path: '/',
-      expires: session.expiresAt,
+      maxAge: SESSION_COOKIE_MAX_AGE_S,
     });
   }
 
@@ -55,12 +56,8 @@ export class Authenticator {
     return token && token.length <= 128 ? token : undefined;
   }
 
-  private async resolve(request: FastifyRequest, reply: FastifyReply): Promise<User | null> {
+  private async resolve(request: FastifyRequest): Promise<User | null> {
     const token = this.sessionToken(request);
-    if (!token) return null;
-    const session = await this.auth.resolveSession(token);
-    if (!session) return null;
-    if (session.renewed) this.setSessionCookie(reply, session.renewed);
-    return session.user;
+    return token ? this.auth.resolveSession(token) : null;
   }
 }

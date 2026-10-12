@@ -1,6 +1,6 @@
 import { CAPTURE_ATTR, LIMITS, MASK_ATTR } from '@clicklore/protocol';
 import { type Ctx, listen, type Module } from '../context';
-import { isIgnored, labelOf } from '../elements';
+import { isIgnored, labelledBy, labelOf } from '../elements';
 import { clean } from '../text';
 
 type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
@@ -22,7 +22,10 @@ function isField(el: Element): el is Field {
   );
 }
 
-/** Fields whose values must never leave the browser, whatever the configuration says. */
+/**
+ * Fields whose values must never leave the browser, whatever the configuration says. Visible
+ * labels count too: a "show password" toggle turns a password field into a plain text field.
+ */
 export function isSensitive(field: Field): boolean {
   if (field instanceof HTMLInputElement && NEVER_TYPES.has(field.type)) return true;
   if (NEVER_AUTOCOMPLETE.test(field.getAttribute('autocomplete') ?? '')) return true;
@@ -31,6 +34,8 @@ export function isSensitive(field: Field): boolean {
     field.id,
     field.getAttribute('aria-label'),
     field.getAttribute('placeholder'),
+    labelledBy(field),
+    ...Array.from(field.labels ?? [], (label) => label.textContent),
   ].join(' ');
   return SENSITIVE_NAME.test(hints);
 }

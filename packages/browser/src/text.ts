@@ -1,11 +1,15 @@
 /**
  * Text hygiene for anything captured from the page: collapse whitespace, redact values that look
- * personal or secret, truncate. Applied to labels, titles, error messages and custom props.
+ * personal or secret, truncate. Applied to labels, titles, error messages and captured values.
+ * Custom event props get the personal part only (emails, long numbers): ids and tokens there are
+ * usually what the developer meant to send. User traits are sent as given.
  */
+
+import { UUID_PATTERN } from './ids';
 
 const WHITESPACE = /\s+/g;
 const EMAIL = /[^\s@<>()[\]"']+@[^\s@<>()[\]"']+\.[a-z]{2,}/gi;
-const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const UUID = new RegExp(`\\b${UUID_PATTERN}\\b`, 'gi');
 const TOKEN = /\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{24,}\b/g;
 const LONG_NUMBER = /\+?\d(?:[\d\s().-]{6,}\d)/g;
 
@@ -15,6 +19,11 @@ export function redact(text: string): string {
     .replace(UUID, '[id]')
     .replace(TOKEN, '[token]')
     .replace(LONG_NUMBER, '[number]');
+}
+
+/** Emails and long digit runs (phone, card and account numbers), for custom event props. */
+export function redactPersonal(text: string): string {
+  return text.replace(EMAIL, '[email]').replace(LONG_NUMBER, '[number]');
 }
 
 /**

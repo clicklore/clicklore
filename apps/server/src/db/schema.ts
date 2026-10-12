@@ -170,12 +170,14 @@ export const elementInsights = pgTable(
     name: text('name').notNull(),
     intent: text('intent').$type<ElementIntent>().notNull(),
     model: text('model').notNull(),
+    /** hash of what the element looked like when classified; a change re-classifies it */
+    described: text('described').notNull().default(''),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.projectId, t.elementId] })],
 );
 
-/** Cached AI clustering of captured input values (1 hour). */
+/** Cached AI clustering of captured input values, per field and date range. */
 export const inputThemes = pgTable(
   'input_themes',
   {
@@ -183,12 +185,12 @@ export const inputThemes = pgTable(
     elementId: bigint('element_id', { mode: 'number' }).notNull(),
     /** the range the themes were computed for, e.g. `2026-09-11..2026-10-10` */
     rangeKey: text('range_key').notNull(),
+    /** summary of the values the themes were built from (count, total, latest) */
+    fingerprint: text('fingerprint').notNull().default(''),
     payload: jsonb('payload').$type<InputThemesResponse>().notNull(),
     createdAt: createdAt(),
   },
   (t) => [primaryKey({ columns: [t.projectId, t.elementId, t.rangeKey] })],
 );
 
-export type UserRow = typeof users.$inferSelect;
 export type ProjectRow = typeof projects.$inferSelect;
-export type RoleValue = (typeof roleEnum.enumValues)[number];

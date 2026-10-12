@@ -1,20 +1,27 @@
-/** Same-origin API calls from client components (proxied to the API by Next rewrites). */
+import { readApiError } from './api-error';
+import { loginHref } from './login';
 
-export class ClientApiError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'ClientApiError';
-  }
+export interface ClientApiInit {
+  method?: string;
+  body?: unknown;
+  signal?: AbortSignal;
+  /**
+   * A 401 normally means the session ended: go to /login and come back here afterwards. The sign-in
+   * form itself turns this off (wrong password is a 401 too).
+   */
+  redirectOnUnauthorized?: boolean;
 }
 
-export async function clientApi<T>(
-  path: string,
-  init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
-): Promise<T> {
+/** Sends the browser to /login, returning to the current page after signing in. */
+export function redirectToLogin(): void {
+  window.location.assign(loginHref(`${window.location.pathname}${window.location.search}`));
+}
+
+/**
+ * Same-origin API call from a client component (forwarded to the API by `app/api/[...path]`).
+ * Throws `ApiRequestError` for error responses.
+ */
+export async function clientApi<T>(path: string, init: ClientApiInit = {}): Promise<T> {
   const method = init.method ?? (init.body === undefined ? 'GET' : 'POST');
   const mutation = method !== 'GET' && method !== 'HEAD';
   // The API only accepts JSON mutations (CSRF defence), so always send a JSON body for them.
@@ -29,14 +36,8 @@ export async function clientApi<T>(
     signal: init.signal,
   });
   if (!res.ok) {
-    const payload = (await res.json().catch(() => null)) as {
-      error?: { code?: string; message?: string };
-    } | null;
-    throw new ClientApiError(
-      res.status,
-      payload?.error?.code ?? 'api_error',
-      payload?.error?.message ?? `Request failed (${res.status})`,
-    );
+    if (res.status === 401 && init.redirectOnUnauthorized !== false) redirectToLogin();
+    throw await readApiError(res);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;

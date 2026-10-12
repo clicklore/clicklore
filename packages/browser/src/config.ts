@@ -7,7 +7,7 @@ export interface CaptureOptions {
   clicks: boolean;
   /** which interactive elements were actually seen */
   impressions: boolean;
-  /** field interaction, validation errors, submits, abandonment (never values) */
+  /** field interaction, validation errors, submits, abandonment (values: see `captureInputValues`) */
   forms: boolean;
   /** uncaught errors and unhandled rejections */
   errors: boolean;

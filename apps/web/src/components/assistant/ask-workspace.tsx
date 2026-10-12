@@ -3,11 +3,11 @@
 import type { AssistantThread } from '@clicklore/protocol/api';
 import { MessageSquare, PanelLeft, Plus, Trash2 } from 'lucide-react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { Ago } from '@/components/time';
 import { Button } from '@/components/ui/button';
 import { clientApi } from '@/lib/client-api';
-import { formatRelative } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { AssistantChat } from './chat';
 
@@ -25,25 +25,46 @@ export function AskWorkspace({
   const threadId = searchParams.get('thread');
   const [threads, setThreads] = useState(initialThreads);
   const [listOpen, setListOpen] = useState(false);
+  /** bumped to start the open conversation over (e.g. "New chat" while already on a new one) */
+  const [chatKey, setChatKey] = useState(0);
+  /** the `?thread=` most recently asked for; the URL catches up after the navigation */
+  const requestedRef = useRef(threadId);
+  useEffect(() => {
+    requestedRef.current = threadId;
+  }, [threadId]);
 
-  const selectThread = useCallback(
+  const setUrlThread = useCallback(
     (id: string | null) => {
+      requestedRef.current = id;
       const params = new URLSearchParams(searchParams);
       if (id) params.set('thread', id);
       else params.delete('thread');
       const qs = params.toString();
       router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-      setListOpen(false);
     },
     [pathname, router, searchParams],
   );
 
+  function selectThread(id: string | null) {
+    if (id === threadId) setChatKey((k) => k + 1);
+    setUrlThread(id);
+    setListOpen(false);
+  }
+
   const onThread = useCallback(
     (thread: AssistantThread) => {
       setThreads((current) => [thread, ...current.filter((t) => t.id !== thread.id)]);
-      if (thread.id !== threadId) selectThread(thread.id);
+      if (thread.id !== requestedRef.current) setUrlThread(thread.id);
     },
-    [selectThread, threadId],
+    [setUrlThread],
+  );
+
+  const onThreadDiscarded = useCallback(
+    (id: string) => {
+      setThreads((current) => current.filter((t) => t.id !== id));
+      if (requestedRef.current === id) setUrlThread(null);
+    },
+    [setUrlThread],
   );
 
   async function remove(thread: AssistantThread) {
@@ -53,7 +74,7 @@ export function AskWorkspace({
         { method: 'DELETE' },
       );
       setThreads((current) => current.filter((t) => t.id !== thread.id));
-      if (thread.id === threadId) selectThread(null);
+      if (thread.id === requestedRef.current) setUrlThread(null);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not delete the conversation.');
     }
@@ -102,9 +123,7 @@ export function AskWorkspace({
                     <span className="truncate text-[13px] text-foreground">
                       {t.title || 'New conversation'}
                     </span>
-                    <span className="text-[11px] text-muted-foreground">
-                      {formatRelative(t.updatedAt)}
-                    </span>
+                    <Ago iso={t.updatedAt} className="text-[11px] text-muted-foreground" />
                   </button>
                   <button
                     type="button"
@@ -149,7 +168,14 @@ export function AskWorkspace({
           </Button>
         </div>
         <div className="min-h-0 flex-1 px-4 pb-4">
-          <AssistantChat projectId={projectId} threadId={threadId} onThread={onThread} autoFocus />
+          <AssistantChat
+            key={chatKey}
+            projectId={projectId}
+            threadId={threadId}
+            onThread={onThread}
+            onThreadDiscarded={onThreadDiscarded}
+            autoFocus
+          />
         </div>
       </section>
     </div>

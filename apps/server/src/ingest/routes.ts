@@ -7,13 +7,14 @@ import {
 } from '../clickhouse/writer';
 import { HttpError } from '../http/errors';
 import { TokenBuckets } from '../lib/token-bucket';
-import { BatchError } from './normalize';
-import { isValidKeyFormat, type ProjectKeyCache } from './project-keys';
+import { BatchError, batchCost } from './normalize';
+import { type IngestProject, isValidKeyFormat, type ProjectKeyCache } from './project-keys';
+import { RecentBatches } from './recent-batches';
 import { decodeBody, type IngestService } from './service';
 import { countryFromHeader, parseUserAgent } from './ua';
 
 export interface IngestLimiters {
-  /** events per project (charged by event count after parsing) */
+  /** rows per project (charged by `batchCost`: events + element definitions + persons, after parsing) */
   projectEvents: TokenBuckets;
   /** requests per client IP, across projects */
   ipRequests: TokenBuckets;
@@ -25,6 +26,8 @@ export interface IngestDeps {
   keys: ProjectKeyCache;
   service: IngestService;
   limiters?: Partial<IngestLimiters>;
+  /** Batch ids stored recently (retries are answered without writing again); one per app by default. */
+  recentBatches?: RecentBatches;
   /** Whether anyone is watching the project live (tells the SDK to flush faster). */
   isWatched?: (projectId: number) => boolean;
 }
@@ -48,6 +51,7 @@ export function defaultIngestLimiters(): IngestLimiters {
  */
 export async function ingestRoutes(app: FastifyInstance, deps: IngestDeps): Promise<void> {
   const limits = { ...defaultIngestLimiters(), ...deps.limiters };
+  const recentBatches = deps.recentBatches ?? new RecentBatches();
 
   app.removeAllContentTypeParsers();
   app.addContentTypeParser(
@@ -83,7 +87,7 @@ export async function ingestRoutes(app: FastifyInstance, deps: IngestDeps): Prom
       if (!deps.keys.isCached(key) && !limits.ipInvalidKeys.canTake(ip)) {
         throw rateLimited(reply, 'Too many unknown project keys from this client', 30);
       }
-      const project = await deps.keys.resolve(key);
+      const project = await resolveProject(deps.keys, key, request, reply);
       if (!project) {
         limits.ipInvalidKeys.take(ip);
         throw new HttpError(401, 'invalid_key', 'Unknown project key');
@@ -108,10 +112,15 @@ export async function ingestRoutes(app: FastifyInstance, deps: IngestDeps): Prom
             now: Date.now(),
           },
         );
-        if (!limits.projectEvents.take(`p:${project.id}`, batch.events.length + 1)) {
-          throw rateLimited(reply, 'Event rate limit exceeded for this project');
-        }
-        await deps.service.store(batch);
+        const store = async () => {
+          if (!limits.projectEvents.take(`p:${project.id}`, batchCost(batch))) {
+            throw rateLimited(reply, 'Event rate limit exceeded for this project');
+          }
+          await deps.service.store(batch);
+        };
+        // A retried batch that was already stored is acknowledged without writing it again.
+        if (batch.batchId === undefined) await store();
+        else await recentBatches.run(project.id, batch.batchId, store);
       } catch (error) {
         throw toHttpError(error, request, reply);
       }
@@ -119,6 +128,22 @@ export async function ingestRoutes(app: FastifyInstance, deps: IngestDeps): Prom
       return reply.status(204).send();
     },
   );
+}
+
+/** A failing key lookup (Postgres down) is a retryable 503 for the SDK, not a 500. */
+async function resolveProject(
+  keys: ProjectKeyCache,
+  key: string,
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<IngestProject | null> {
+  try {
+    return await keys.resolve(key);
+  } catch (error) {
+    request.log.error({ err: error }, 'ingest key lookup failed');
+    reply.header('retry-after', '5');
+    throw new HttpError(503, 'storage_unavailable', 'Temporarily unable to verify the project key');
+  }
 }
 
 function toHttpError(error: unknown, request: FastifyRequest, reply: FastifyReply): unknown {

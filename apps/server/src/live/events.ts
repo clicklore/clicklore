@@ -2,6 +2,7 @@ import { cyrb53, type EventType } from '@clicklore/protocol';
 import type { ElementSummary, LiveCategory, LiveEvent } from '@clicklore/protocol/api';
 import { chTimeToIso } from '../clickhouse/client';
 import type { EventRow } from '../clickhouse/rows';
+import { eventDetail } from '../queries/detail';
 
 /**
  * The columns the live stream needs, shared by freshly ingested rows and rows read back from
@@ -98,37 +99,6 @@ export function liveEventId(r: LiveRow): string {
   return cyrb53(parts.join('\u0000')).toString(36);
 }
 
-/** Human detail for the feed: error message, failing request, duration, captured value… */
-export function liveDetail(r: LiveRow): string | null {
-  switch (r.type) {
-    case 'pageview':
-      return r.props.title || null;
-    case 'page_leave':
-      return `${Math.round(r.duration_ms / 1000)}s on page · ${r.scroll_depth}% scrolled`;
-    case 'quick_back':
-      return `left after ${(r.duration_ms / 1000).toFixed(1)}s`;
-    case 'rage_click':
-      return `${r.count} rapid clicks`;
-    case 'error':
-    case 'error_click':
-      return r.message || null;
-    case 'failed_action':
-      return `${r.status === 0 ? 'Network error' : `HTTP ${r.status}`}${r.message ? ` · ${r.message}` : ''}`;
-    case 'slow_interaction':
-      return `${r.duration_ms} ms to respond`;
-    case 'form_abandon':
-      return `${r.count} field${r.count === 1 ? '' : 's'} filled, not submitted`;
-    case 'field_value':
-      return r.value || null;
-    case 'custom':
-      return r.name || null;
-    case 'session_start':
-      return r.props.referrer ? `from ${r.props.referrer}` : null;
-    default:
-      return null;
-  }
-}
-
 export function toLiveEvent(
   r: LiveRow,
   element: ElementSummary | null,
@@ -149,7 +119,7 @@ export function toLiveEvent(
     sessionId: r.session_id,
     element,
     label: r.label || null,
-    detail: liveDetail(r),
+    detail: eventDetail(r),
   };
 }
 

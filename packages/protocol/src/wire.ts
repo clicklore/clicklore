@@ -39,23 +39,8 @@ export const LIMITS = {
 /** Scalar values accepted in custom props and user traits. */
 export type Scalar = string | number | boolean | null;
 
-/** Kind of interactive element, derived from tag + role. */
-export type ElementKind =
-  | 'button'
-  | 'link'
-  | 'input'
-  | 'select'
-  | 'textarea'
-  | 'checkbox'
-  | 'radio'
-  | 'switch'
-  | 'tab'
-  | 'menuitem'
-  | 'option'
-  | 'form'
-  | 'other';
-
-export const ELEMENT_KINDS: readonly ElementKind[] = [
+/** Kinds of interactive element, derived from tag + role. */
+export const ELEMENT_KINDS = [
   'button',
   'link',
   'input',
@@ -69,11 +54,13 @@ export const ELEMENT_KINDS: readonly ElementKind[] = [
   'option',
   'form',
   'other',
-];
+] as const;
+
+export type ElementKind = (typeof ELEMENT_KINDS)[number];
 
 /**
  * Description of an element, sent once per page load the first time an event references it.
- * `id` is a stable 53-bit hash (base36) of the element's identity, see `elementIdentity()`.
+ * `id` is a stable 53-bit hash (base36) of the element's identity, see `elementId()` in `identity.ts`.
  */
 export interface ElementDef {
   id: string;
@@ -210,7 +197,8 @@ export interface FormAbandonEvent extends ElementEvent {
   lf?: string;
 }
 
-export interface ErrorEvent extends BaseEvent {
+/** Uncaught error or unhandled rejection (named so it does not shadow the DOM `ErrorEvent`). */
+export interface ErrorWireEvent extends BaseEvent {
   t: 'er';
   /** message (redacted, truncated) */
   m: string;
@@ -228,7 +216,8 @@ export interface CopyEvent extends ElementEvent {
   t: 'cp';
 }
 
-export interface CustomEvent extends BaseEvent {
+/** `track()` call (named so it does not shadow the DOM `CustomEvent`). */
+export interface CustomWireEvent extends BaseEvent {
   t: 'cu';
   /** event name */
   n: string;
@@ -255,10 +244,10 @@ export type WireEvent =
   | FieldValueEvent
   | FormSubmitEvent
   | FormAbandonEvent
-  | ErrorEvent
+  | ErrorWireEvent
   | QuickBackEvent
   | CopyEvent
-  | CustomEvent
+  | CustomWireEvent
   | IdentifyEvent;
 
 export type WireEventCode = WireEvent['t'];
@@ -266,6 +255,8 @@ export type WireEventCode = WireEvent['t'];
 export interface Batch {
   /** protocol version */
   v: typeof PROTOCOL_VERSION;
+  /** batch id (random, base36), kept across retries so the server can drop repeats */
+  i?: string;
   /** sdk name/version, e.g. `web/0.1.0` */
   sdk: string;
   /** client clock when the batch was serialised (ms epoch); used for skew correction */

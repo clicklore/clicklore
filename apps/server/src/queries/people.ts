@@ -1,9 +1,9 @@
-import type { Scalar } from '@clicklore/protocol';
 import type { PeopleResponse, PersonRow } from '@clicklore/protocol/api';
 import { type ClickHouseClient, chTimeToIso, select } from '../clickhouse/client';
 import { pageTotal } from './paging';
 import type { DayRange } from './range';
 import { ROLLUP_RANGE } from './sql';
+import { loadTraits, type Traits } from './traits';
 
 export interface PeopleParams {
   q?: string;
@@ -80,7 +80,7 @@ export async function queryPeople(
   const traits = await loadTraits(
     ch,
     projectId,
-    rows.filter((r) => r.uid !== '').map((r) => r.uid),
+    rows.map((r) => r.uid),
   );
   return {
     rows: rows.map((r) => toPersonRow(r, traits.get(r.uid) ?? {})),
@@ -88,37 +88,7 @@ export async function queryPeople(
   };
 }
 
-async function loadTraits(
-  ch: ClickHouseClient,
-  projectId: number,
-  userIds: string[],
-): Promise<Map<string, Record<string, Scalar>>> {
-  const out = new Map<string, Record<string, Scalar>>();
-  if (userIds.length === 0) return out;
-  const rows = await select<{ user_id: string; traits: string }>(
-    ch,
-    `SELECT user_id, argMax(traits, updated_at) AS traits
-     FROM persons
-     WHERE project_id = {project:UInt32} AND user_id IN {ids:Array(String)}
-     GROUP BY user_id`,
-    { project: projectId, ids: userIds },
-  );
-  for (const r of rows) out.set(r.user_id, parseTraits(r.traits));
-  return out;
-}
-
-function parseTraits(json: string): Record<string, Scalar> {
-  try {
-    const value: unknown = JSON.parse(json);
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-      ? (value as Record<string, Scalar>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-function toPersonRow(r: Row, traits: Record<string, Scalar>): PersonRow {
+function toPersonRow(r: Row, traits: Traits): PersonRow {
   return {
     personId: r.person,
     userId: r.uid || null,

@@ -65,6 +65,7 @@ export const topInputValues = defineTool<Args>({
         q: args.query,
         limit: args.limit ?? 20,
       },
+      ctx.query,
     );
     const elements = await compactElements(ctx, [...new Set(rows.map((r) => r.element_id))]);
     return {

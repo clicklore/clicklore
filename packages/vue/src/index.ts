@@ -1,47 +1,57 @@
 import {
+  type ClickloreApi,
   type ClickloreConfig,
-  group,
+  clicklore,
   identify,
   init,
   reset,
   setRoute,
-  track,
 } from '@clicklore/browser';
-import { hasInjectionContext, type InjectionKey, inject, type Plugin } from 'vue';
+import {
+  type App,
+  hasInjectionContext,
+  type InjectionKey,
+  inject,
+  type MaybeRefOrGetter,
+  type Plugin,
+  toValue,
+  watch,
+} from 'vue';
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router';
 
-export interface ClickloreVueOptions extends ClickloreConfig {
-  router?: Router;
+// The whole SDK API, so apps import from one package and share one SDK instance.
+export * from '@clicklore/browser';
+
+export interface ClickloreUser {
+  id: string;
+  traits?: Record<string, unknown>;
 }
 
-const api = { track, identify, group, reset, setRoute } as const;
-export type ClickloreApi = typeof api;
+export interface ClickloreVueOptions extends ClickloreConfig {
+  /** Vue Router instance; successful navigations report templates such as `/projects/:id`. */
+  router?: Router;
+  /** Report route templates from `router`. Default `true`. */
+  trackRoutes?: boolean;
+  /**
+   * The signed-in user as a ref, computed or getter, kept in sync: a user is identified, `null`
+   * after a user calls `reset()` (logout), and switching users resets first.
+   */
+  user?: MaybeRefOrGetter<ClickloreUser | null | undefined>;
+}
 
 export const CLICKLORE_KEY: InjectionKey<ClickloreApi> = Symbol('clicklore');
 
-export const ClicklorePlugin: Plugin<[ClickloreVueOptions]> = {
-  install(app, options) {
-    if (typeof window === 'undefined') return;
+// Bundlers replace `process.env.NODE_ENV`; this package doesn't load Node's types.
+declare const process: { env: { NODE_ENV?: string } };
 
-    const { router, ...config } = options;
-    init(config);
-
-    if (router) {
-      router.afterEach((to, _from, failure) => {
-        if (!failure) setRoute(routeTemplate(to));
-      });
-      router.isReady().then(
-        () => setRoute(routeTemplate(router.currentRoute.value)),
-        () => {
-          // An aborted initial navigation rejects readiness; afterEach tracks later successes.
-        },
-      );
-    }
-
-    app.provide(CLICKLORE_KEY, api);
-    app.config.globalProperties.$clicklore = api;
-  },
-};
+function isDev(): boolean {
+  try {
+    return process.env.NODE_ENV !== 'production';
+  } catch {
+    // No bundler replaced it, so there is no way to tell.
+    return false;
+  }
+}
 
 /** Vue Router matched records already contain the full route template. */
 export function routeTemplate(route: RouteLocationNormalizedLoaded): string {
@@ -49,8 +59,72 @@ export function routeTemplate(route: RouteLocationNormalizedLoaded): string {
   return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
 }
 
+function trackRoutes(app: App, router: Router): void {
+  // The SDK keys pages on `location.pathname`, which hash history never changes.
+  if (router.options.history.base.includes('#')) {
+    if (isDev()) {
+      console.warn(
+        '[clicklore] Hash history is not supported yet; route templates are not reported.',
+      );
+    }
+    return;
+  }
+  const stop = router.afterEach((to, _from, failure) => {
+    if (!failure) setRoute(routeTemplate(to));
+  });
+  router.isReady().then(
+    () => setRoute(routeTemplate(router.currentRoute.value)),
+    () => {
+      // An aborted initial navigation rejects readiness; afterEach tracks later successes.
+    },
+  );
+  // Vue 3.5+; older apps keep the hook until the page goes away.
+  app.onUnmount?.(stop);
+}
+
+/** Traits by value; values JSON can't encode (BigInt, cycles) fall back to the reference. */
+function traitsKey(traits: Record<string, unknown> | undefined): unknown {
+  if (!traits) return '';
+  try {
+    return JSON.stringify(traits);
+  } catch {
+    return traits;
+  }
+}
+
+function syncUser(app: App, source: MaybeRefOrGetter<ClickloreUser | null | undefined>): void {
+  let last: { id: string | null; key: unknown } = { id: null, key: '' };
+  const stop = watch(
+    () => toValue(source),
+    (user) => {
+      const id = user?.id ?? null;
+      const key = traitsKey(user?.traits);
+      if (id === last.id && key === last.key) return;
+      if (last.id && last.id !== id) reset();
+      if (id) identify(id, user?.traits);
+      last = { id, key };
+    },
+    { immediate: true, deep: true },
+  );
+  app.onUnmount?.(stop);
+}
+
+export const ClicklorePlugin: Plugin<[ClickloreVueOptions]> = {
+  install(app, options) {
+    if (typeof window === 'undefined') return;
+
+    const { router, trackRoutes: track = true, user, ...config } = options;
+    init(config);
+    if (router && track) trackRoutes(app, router);
+    if (user !== undefined) syncUser(app, user);
+
+    app.provide(CLICKLORE_KEY, clicklore);
+    app.config.globalProperties.$clicklore = clicklore;
+  },
+};
+
 export function useClicklore(): ClickloreApi {
-  return hasInjectionContext() ? inject(CLICKLORE_KEY, api) : api;
+  return hasInjectionContext() ? inject(CLICKLORE_KEY, clicklore) : clicklore;
 }
 
 declare module 'vue' {

@@ -1,19 +1,14 @@
-import type { ElementDef, WireEvent } from '@clicklore/protocol';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { type ElementDef, LIMITS, type WireEvent } from '@clicklore/protocol';
+import { describe, expect, it } from 'vitest';
 import { Batcher } from './batcher';
-import { RageDetector } from './capture/clicks';
-import { Sessions } from './session';
-import { createStore } from './storage';
 
 const identity = { anonId: 'a', sessionId: 's', userId: undefined, groups: undefined };
 const click = (el: string): WireEvent => ({ t: 'ck', ts: 1, p: '/', el });
 const def = (id: string): ElementDef => ({ id, k: 'button', tag: 'button' });
 
 describe('Batcher', () => {
-  beforeEach(() => localStorage.clear());
-
   it('sends each element definition once per page load', () => {
-    const b = new Batcher(createStore('t'));
+    const b = new Batcher();
     b.define(def('x'));
     b.push(click('x'), 1);
     const first = b.take(identity)!;
@@ -24,79 +19,53 @@ describe('Batcher', () => {
   });
 
   it('rewrites routes of queued events for the late-resolved page only', () => {
-    const b = new Batcher(createStore('t'));
+    const b = new Batcher();
     b.push({ t: 'pv', ts: 1, p: '/projects/:id', pa: '/projects/1' }, 1);
     b.push({ t: 'pv', ts: 2, p: '/x', pa: '/x' }, 2);
     b.rewriteRoute(1, '/projects/[id]');
     expect(b.take(identity)!.e.map((e) => e.p)).toEqual(['/projects/[id]', '/x']);
   });
 
-  it('attaches traits once and persists retries', () => {
-    const store = createStore('t');
-    const b = new Batcher(store);
+  it('attaches traits once, and drops unsent ones on request', () => {
+    const b = new Batcher();
     b.setTraits({ plan: 'pro' });
-    const batch = b.take({ ...identity, userId: 'u1' })!;
-    expect(batch).toMatchObject({ u: 'u1', ut: { plan: 'pro' }, e: [] });
+    b.setTraits({ seats: 3 });
+    expect(b.take({ ...identity, userId: 'u1' })).toMatchObject({
+      u: 'u1',
+      ut: { plan: 'pro', seats: 3 },
+      e: [],
+    });
     expect(b.take(identity)).toBeNull();
-    b.saveForRetry(batch, 1);
-    expect(new Batcher(store).pendingRetries).toBe(1);
-    expect(new Batcher(store).takeRetries()[0]!.batch.u).toBe('u1');
+    b.setTraits({ plan: 'pro' });
+    b.setTraits(undefined);
+    expect(b.take(identity)).toBeNull();
   });
 
   it('splits large queues into bounded batches', () => {
-    const b = new Batcher(createStore('t'));
+    const b = new Batcher();
     for (let i = 0; i < 250; i++) b.push(click('x'), 1);
     expect(b.take(identity)!.e).toHaveLength(100);
     expect(b.size).toBe(150);
   });
-});
 
-describe('RageDetector', () => {
-  beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
-
-  it('reports one rage event per burst of ≥3 nearby clicks', () => {
-    const onRage = vi.fn();
-    const r = new RageDetector(onRage);
-    const ref = { el: 'x' };
-    r.add(0, 10, 10, ref);
-    r.add(200, 12, 11, ref);
-    r.add(400, 9, 14, ref);
-    r.add(600, 11, 10, ref);
-    vi.advanceTimersByTime(1100);
-    expect(onRage).toHaveBeenCalledTimes(1);
-    expect(onRage).toHaveBeenCalledWith(ref, 4);
+  it('caps definitions per batch and sends the rest with the next one', () => {
+    const b = new Batcher();
+    const total = LIMITS.maxElementDefsPerBatch + 20;
+    for (let i = 0; i < total; i++) b.define(def(i.toString(36)));
+    b.push(click('0'), 1);
+    expect(b.take(identity)!.el).toHaveLength(LIMITS.maxElementDefsPerBatch);
+    expect(b.take(identity)).toBeNull();
+    b.push(click('1'), 1);
+    expect(b.take(identity)!.el).toHaveLength(20);
   });
 
-  it('ignores spread out or distant clicks', () => {
-    const onRage = vi.fn();
-    const r = new RageDetector(onRage);
-    r.add(0, 10, 10, { el: 'a' });
-    r.add(1500, 10, 10, { el: 'a' });
-    r.add(1600, 200, 200, { el: 'b' });
-    r.add(1700, 400, 400, { el: 'c' });
-    vi.advanceTimersByTime(2000);
-    expect(onRage).not.toHaveBeenCalled();
-  });
-});
-
-describe('Sessions', () => {
-  beforeEach(() => localStorage.clear());
-
-  it('keeps a session alive while active and rotates after the timeout', () => {
-    const s = new Sessions(createStore('t'), 1000);
-    const first = s.current(0);
-    expect(first.isNew).toBe(true);
-    expect(s.current(500)).toEqual({ id: first.id, isNew: false });
-    expect(s.current(1400)).toEqual({ id: first.id, isNew: false });
-    const next = s.current(3000);
-    expect(next.isNew).toBe(true);
-    expect(next.id).not.toBe(first.id);
-  });
-
-  it('is shared through storage (other tabs)', () => {
-    const store = createStore('t');
-    const a = new Sessions(store, 1000).current(0);
-    expect(new Sessions(store, 1000).current(100).id).toBe(a.id);
+  it('gives every batch its own id', () => {
+    const b = new Batcher();
+    b.push(click('x'), 1);
+    const first = b.take(identity)!;
+    b.push(click('x'), 1);
+    const second = b.take(identity)!;
+    expect(first.i).toMatch(/^[0-9a-z]{8,14}$/);
+    expect(second.i).not.toBe(first.i);
   });
 });

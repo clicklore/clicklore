@@ -5,10 +5,10 @@ import type { FrictionType, LiveEvent } from '@clicklore/protocol/api';
 import Link from 'next/link';
 import { memo } from 'react';
 import { elementOrigin, FRICTION_META } from '@/components/element-meta';
+import { Ago } from '@/components/time';
 import { cn } from '@/lib/utils';
 import { CATEGORY_META, PROBLEM_CATEGORIES } from './categories';
 import { sentenceFor } from './sentence';
-import { ago } from './use-now';
 
 function isFriction(type: LiveEvent['type']): type is FrictionType {
   return (FRICTION_TYPES as readonly string[]).includes(type);
@@ -18,14 +18,12 @@ export const LiveEventRow = memo(function LiveEventRow({
   event,
   count,
   projectId,
-  now,
   animate,
 }: {
   event: LiveEvent;
   /** consecutive identical events collapsed into this row */
   count: number;
   projectId: number;
-  now: number;
   animate: boolean;
 }) {
   const s = sentenceFor(event);
@@ -101,13 +99,11 @@ export const LiveEventRow = memo(function LiveEventRow({
         )}
       </div>
 
-      <time
-        dateTime={event.ts}
-        title={new Date(event.ts).toLocaleString()}
+      <Ago
+        iso={event.ts}
+        compact
         className="mt-0.5 shrink-0 text-[11px] text-muted-foreground tabular"
-      >
-        {ago(event.ts, now)}
-      </time>
+      />
     </li>
   );
 });

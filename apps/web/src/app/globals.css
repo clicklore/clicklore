@@ -18,6 +18,10 @@
   --ember-foreground: oklch(0.99 0.01 80);
   --friction: oklch(0.6 0.2 18);
   --friction-soft: oklch(0.96 0.03 15);
+  /* friction series for per-type charts and swatches (rose family; --friction is the first) */
+  --friction-2: oklch(0.76 0.11 22);
+  --friction-3: oklch(0.48 0.16 12);
+  --friction-4: oklch(0.6 0.19 350);
   --usage: oklch(0.64 0.14 158);
   --usage-soft: oklch(0.96 0.035 160);
 
@@ -66,6 +70,9 @@
   --ember-foreground: oklch(0.18 0.03 50);
   --friction: oklch(0.68 0.19 18);
   --friction-soft: oklch(0.32 0.08 18 / 45%);
+  --friction-2: oklch(0.5 0.11 22);
+  --friction-3: oklch(0.8 0.1 12);
+  --friction-4: oklch(0.68 0.17 350);
   --usage: oklch(0.72 0.14 158);
   --usage-soft: oklch(0.32 0.06 160 / 45%);
 
@@ -115,6 +122,9 @@
   --color-ember-foreground: var(--ember-foreground);
   --color-friction: var(--friction);
   --color-friction-soft: var(--friction-soft);
+  --color-friction-2: var(--friction-2);
+  --color-friction-3: var(--friction-3);
+  --color-friction-4: var(--friction-4);
   --color-usage: var(--usage);
   --color-usage-soft: var(--usage-soft);
 

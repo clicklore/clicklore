@@ -77,28 +77,44 @@ export class AssistantStore {
     return rows.map(toMessage);
   }
 
-  async addMessage(
+  /**
+   * Stores a question with its answer in one statement, so a thread never ends up holding an
+   * unanswered question. The answer is stamped 1 ms after the question to keep their order.
+   */
+  async addExchange(
     threadId: string,
-    message: Pick<AssistantMessage, 'role' | 'content' | 'steps' | 'usage'> & {
-      trace?: TraceEntry[];
-    },
+    question: string,
+    answer: Pick<AssistantMessage, 'content' | 'steps' | 'usage'> & { trace?: TraceEntry[] },
   ): Promise<AssistantMessage> {
-    const [row] = await this.db
+    const at = Date.now();
+    const rows = await this.db
       .insert(assistantMessages)
-      .values({
-        threadId,
-        role: message.role,
-        content: message.content,
-        steps: message.steps,
-        usage: message.usage,
-        trace: message.trace ?? null,
-      })
+      .values([
+        {
+          threadId,
+          role: 'user',
+          content: question,
+          steps: [],
+          usage: null,
+          trace: null,
+          createdAt: new Date(at),
+        },
+        {
+          threadId,
+          role: 'assistant',
+          content: answer.content,
+          steps: answer.steps,
+          usage: answer.usage,
+          trace: answer.trace ?? null,
+          createdAt: new Date(at + 1),
+        },
+      ])
       .returning();
     await this.db
       .update(assistantThreads)
-      .set({ updatedAt: new Date() })
+      .set({ updatedAt: new Date(at) })
       .where(eq(assistantThreads.id, threadId));
-    return toMessage(row!);
+    return toMessage(rows.find((r) => r.role === 'assistant')!);
   }
 }
 

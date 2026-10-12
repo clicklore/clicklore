@@ -105,7 +105,7 @@ export function validate(schema: Schema, value: unknown, path: Path = []): Issue
       }
     }
     for (const [key, child] of Object.entries(value)) {
-      const childSchema = schema.properties?.[key];
+      const childSchema = propertySchema(schema, key);
       if (!childSchema) {
         if (schema.additionalProperties === false) {
           issues.push({
@@ -305,9 +305,16 @@ function schemaAt(root: Schema, path: Path): Schema | undefined {
   let current: Schema | undefined = root;
   for (const key of path) {
     if (!current) return undefined;
-    current = typeof key === 'number' ? current.items : current.properties?.[key];
+    current = typeof key === 'number' ? current.items : propertySchema(current, key);
   }
   return current;
+}
+
+/** Own properties only: `constructor` or `toString` must not resolve to a schema. */
+function propertySchema(schema: Schema, key: string): Schema | undefined {
+  return schema.properties && Object.hasOwn(schema.properties, key)
+    ? schema.properties[key]
+    : undefined;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

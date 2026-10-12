@@ -20,6 +20,19 @@ describe('annotation format', () => {
     });
   });
 
+  it('carries an optional signature after the source', () => {
+    const a = {
+      interactive: true,
+      component: 'Toolbar',
+      source: 'src/My Docs/Toolbar.tsx:12',
+      signature: 'k3f9a',
+    };
+    expect(formatAnnotation(a)).toBe('*Toolbar src/My Docs/Toolbar.tsx:12 #k3f9a');
+    expect(parseAnnotation(formatAnnotation(a))).toEqual(a);
+    // a `#` that is not a signature stays part of the path
+    expect(parseAnnotation('Nav src/#legacy/nav.tsx:3')?.source).toBe('src/#legacy/nav.tsx:3');
+  });
+
   it('rejects malformed values', () => {
     expect(parseAnnotation('')).toBeNull();
     expect(parseAnnotation(null)).toBeNull();
@@ -41,6 +54,13 @@ describe('identity', () => {
     expect(identityKey({ ...base, track: 'save', source: 'a.tsx:1' })).toBe('t|save');
     expect(identityKey({ ...base, source: 'a.tsx:1' })).toBe('s|a.tsx:1|button');
     expect(identityKey(base)).toBe('f|/settings|button|Save|form>button');
+  });
+
+  it('keys signed annotations on file, component and signature, not the line', () => {
+    const signed = { ...base, source: 'src/a.tsx:10', component: 'Bar', signature: 'x1' };
+    expect(identityKey(signed)).toBe('a|src/a.tsx|Bar|x1|button');
+    expect(elementId({ ...signed, source: 'src/a.tsx:57' })).toBe(elementId(signed));
+    expect(elementId({ ...signed, signature: 'x2' })).not.toBe(elementId(signed));
   });
 
   it('ignores label and route for annotated elements', () => {

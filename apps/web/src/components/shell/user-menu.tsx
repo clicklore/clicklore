@@ -21,7 +21,9 @@ export function UserMenu({ user }: { user: User }) {
   const { theme, setTheme } = useTheme();
 
   async function signOut() {
-    await clientApi('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+    await clientApi('/api/auth/logout', { method: 'POST', redirectOnUnauthorized: false }).catch(
+      () => undefined,
+    );
     router.replace('/login');
     router.refresh();
   }

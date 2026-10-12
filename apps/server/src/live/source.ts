@@ -1,5 +1,5 @@
 import type { EventType } from '@clicklore/protocol';
-import type { LiveEvent, LivePresence } from '@clicklore/protocol/api';
+import type { LiveEvent, LivePresence, LivePresenceResponse } from '@clicklore/protocol/api';
 import { type ClickHouseClient, chTimeToIso, select } from '../clickhouse/client';
 import type { LiveDirectory } from './directory';
 import { actionPhrase, type LiveRow, toLiveEvent } from './events';
@@ -8,8 +8,8 @@ import { actionPhrase, type LiveRow, toLiveEvent } from './events';
 export interface LiveSource {
   /** Most recent streamable events, oldest first. */
   recent(projectId: number, limit: number): Promise<LiveEvent[]>;
-  /** Sessions with activity in the last `windowMs`. */
-  presence(projectId: number, windowMs: number): Promise<LivePresence[]>;
+  /** Sessions with activity in the last `windowMs`: the `limit` most recent, and how many in total. */
+  presence(projectId: number, windowMs: number, limit: number): Promise<LivePresenceResponse>;
   /** Turns freshly stored rows into stream events (impressions are dropped). */
   toLiveEvents(projectId: number, rows: LiveRow[]): Promise<LiveEvent[]>;
 }
@@ -27,6 +27,7 @@ interface PresenceRow {
   last_type: EventType;
   last_el: number;
   last_label: string;
+  total: number;
 }
 
 export function clickHouseLiveSource(ch: ClickHouseClient, directory: LiveDirectory): LiveSource {
@@ -61,7 +62,7 @@ export function clickHouseLiveSource(ch: ClickHouseClient, directory: LiveDirect
       return convert(projectId, rows.reverse());
     },
 
-    async presence(projectId, windowMs) {
+    async presence(projectId, windowMs, limit) {
       const rows = await select<PresenceRow>(
         ch,
         `SELECT session_id,
@@ -72,7 +73,8 @@ export function clickHouseLiveSource(ch: ClickHouseClient, directory: LiveDirect
                 count() AS n,
                 argMax(type, ts) AS last_type,
                 argMax(element_id, ts) AS last_el,
-                argMax(label, ts) AS last_label
+                argMax(label, ts) AS last_label,
+                count() OVER () AS total
          FROM events
          WHERE project_id = {project:UInt32}
            AND toDate(ts) >= yesterday()
@@ -80,15 +82,15 @@ export function clickHouseLiveSource(ch: ClickHouseClient, directory: LiveDirect
            AND type != 'impressions'
          GROUP BY session_id
          ORDER BY last_ts DESC
-         LIMIT 200`,
-        { project: projectId, window: windowMs },
+         LIMIT {limit:UInt32}`,
+        { project: projectId, window: windowMs, limit },
       );
       const resolved = await directory.resolve(
         projectId,
         rows.map((r) => r.last_el),
         rows.map((r) => r.uid),
       );
-      return rows.map((r) => {
+      const presence = rows.map((r): LivePresence => {
         const element = resolved.element(r.last_el);
         return {
           sessionId: r.session_id,
@@ -107,6 +109,7 @@ export function clickHouseLiveSource(ch: ClickHouseClient, directory: LiveDirect
           events: r.n,
         };
       });
+      return { presence, total: rows[0]?.total ?? 0 };
     },
 
     toLiveEvents: convert,

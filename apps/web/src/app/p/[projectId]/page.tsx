@@ -1,7 +1,9 @@
 import type {
+  ElementsQuery,
   ElementsResponse,
   OverviewResponse,
-  ProjectWithStatus,
+  Range,
+  RangeQuery,
 } from '@clicklore/protocol/api';
 import type { Metadata } from 'next';
 import { OverviewPanel } from '@/components/charts/overview-panel';
@@ -15,19 +17,23 @@ import { apiFetch } from '@/lib/api';
 import { formatCompact, formatPercent } from '@/lib/format';
 import { getInsights, type Insights } from '@/lib/insights';
 import type { ProjectPageProps } from '@/lib/params';
-import { parseRange, rangeLabel } from '@/lib/range';
+import { getProjectContext } from '@/lib/project';
+import { parseRange, rangeLabel, rangeQuery } from '@/lib/range';
 
 export const metadata: Metadata = { title: 'Overview' };
 
 export default async function OverviewPage({ params, searchParams }: ProjectPageProps) {
-  const [{ projectId }, sp] = await Promise.all([params, searchParams]);
+  const [{ projectId, project, base }, sp] = await Promise.all([
+    getProjectContext(params),
+    searchParams,
+  ]);
   const range = parseRange(sp.range);
-  const base = `/p/${projectId}`;
-  const q = range === '30d' ? '' : `?range=${range}`;
+  const q = rangeQuery(range);
 
-  const [project, data, insights] = await Promise.all([
-    apiFetch<ProjectWithStatus>(`/api/projects/${projectId}`),
-    apiFetch<OverviewResponse>(`/api/projects/${projectId}/overview`, { query: { range } }),
+  const [data, insights] = await Promise.all([
+    apiFetch<OverviewResponse>(`/api/projects/${projectId}/overview`, {
+      query: { range } satisfies RangeQuery,
+    }),
     getInsights(projectId),
   ]);
   const areas = insights.areas.length > 0 ? await areaClicks(projectId, range, insights) : [];
@@ -41,15 +47,20 @@ export default async function OverviewPage({ params, searchParams }: ProjectPage
     <>
       <PageHeader
         title="Overview"
-        description={`What people did in ${project.name}, ${rangeLabel(range)}.`}
+        description={
+          range === '24h'
+            ? // KPIs cover exactly 24 hours; the lists below are whole days (`data.windows`)
+              `What people did in ${project.name}, last 24 hours. Lists cover today and yesterday.`
+            : `What people did in ${project.name}, ${rangeLabel(range)}.`
+        }
         actions={
           <>
-            <LivePill projectId={project.id} />
+            <LivePill projectId={projectId} />
             <RangePicker value={range} />
           </>
         }
       />
-      {!project.firstEventAt && <InstallCallout projectId={project.id} />}
+      {!project.firstEventAt && <InstallCallout projectId={projectId} />}
       <OverviewPanel kpis={data.kpis} series={data.series} />
 
       <div
@@ -124,7 +135,7 @@ export default async function OverviewPage({ params, searchParams }: ProjectPage
             {areas.slice(0, 5).map((a) => (
               <ListRow
                 key={a.area}
-                href={`${base}/features?area=${encodeURIComponent(a.area)}${q ? `&${q.slice(1)}` : ''}`}
+                href={`${base}/features${rangeQuery(range, { area: a.area })}`}
                 bar={a.clicks / maxAreaClicks}
                 value={formatCompact(a.clicks)}
               >
@@ -143,9 +154,9 @@ export default async function OverviewPage({ params, searchParams }: ProjectPage
 }
 
 /** Clicks per AI feature area, from the top elements of the period. */
-async function areaClicks(projectId: string, range: string, insights: Insights) {
+async function areaClicks(projectId: number, range: Range, insights: Insights) {
   const elements = await apiFetch<ElementsResponse>(`/api/projects/${projectId}/elements`, {
-    query: { range, limit: 200 },
+    query: { range, limit: 200 } satisfies ElementsQuery,
   });
   const totals = new Map<
     string,

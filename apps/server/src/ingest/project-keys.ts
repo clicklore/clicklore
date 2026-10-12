@@ -38,7 +38,7 @@ export function postgresKeyLoader(db: Db): KeyLoader {
 /**
  * Resolves public ingest keys to projects with a short-lived LRU cache (including negative
  * results). Malformed keys never reach Postgres, and concurrent misses for the same key share
- * one query.
+ * one query. A failed lookup is not cached: its callers get the error and the next call retries.
  */
 export class ProjectKeyCache {
   private readonly cache: Lru<string, Entry>;

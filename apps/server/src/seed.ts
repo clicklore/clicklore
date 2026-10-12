@@ -18,6 +18,7 @@ const ANALYTICS_TABLES = [
   'element_daily',
   'page_daily',
   'project_daily',
+  'project_hourly',
   'person_daily',
   'sessions',
 ];

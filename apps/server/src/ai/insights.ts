@@ -12,6 +12,8 @@ export interface NewInsight {
   area: string;
   name: string;
   intent: ElementIntent;
+  /** hash of the element's label, kind, component and file when it was classified */
+  described: string;
 }
 
 /** Postgres-backed AI feature areas per element. */
@@ -64,12 +66,13 @@ export class InsightStore {
     return rows.map((r) => r.area);
   }
 
-  async classifiedIds(projectId: number): Promise<Set<number>> {
+  /** Classified element ids with what they looked like at the time (`described`). */
+  async classified(projectId: number): Promise<Map<number, string>> {
     const rows = await this.db
-      .select({ id: elementInsights.elementId })
+      .select({ id: elementInsights.elementId, described: elementInsights.described })
       .from(elementInsights)
       .where(eq(elementInsights.projectId, projectId));
-    return new Set(rows.map((r) => r.id));
+    return new Map(rows.map((r) => [r.id, r.described]));
   }
 
   async upsert(projectId: number, model: string, insights: NewInsight[]): Promise<void> {
@@ -84,6 +87,7 @@ export class InsightStore {
           name: sql`excluded.name`,
           intent: sql`excluded.intent`,
           model: sql`excluded.model`,
+          described: sql`excluded.described`,
           updatedAt: sql`now()`,
         },
       });

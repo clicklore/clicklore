@@ -43,6 +43,27 @@ describe('compileOrigins', () => {
     expect(compileOrigins(['https://a.com'])('not a url')).toBe(false);
     expect(compileOrigins(['https://*.a.com'])('not a url')).toBe(false);
   });
+
+  it('skips bad stored entries instead of throwing, and keeps the valid ones', () => {
+    const allow = compileOrigins([
+      'http://localhost:99999',
+      'https://1.2.3.999',
+      'http://[1]',
+      'https://*.1.2.3.4',
+      'garbage',
+      'https://app.example.com',
+    ]);
+    expect(allow('https://app.example.com')).toBe(true);
+    expect(allow('http://localhost:9999')).toBe(false);
+    // only bad entries: nothing matches (fail closed), but it still does not throw
+    expect(compileOrigins(['http://localhost:99999'])('http://localhost:9999')).toBe(false);
+  });
+
+  it('matches IP and IPv6 hosts in the normalised form browsers send', () => {
+    expect(compileOrigins(['http://[::1]:3000'])('http://[::1]:3000')).toBe(true);
+    expect(compileOrigins(['http://[0:0::1]:*'])('http://[::1]:5173')).toBe(true);
+    expect(compileOrigins(['HTTP://LOCALHOST:8080'])('http://localhost:8080')).toBe(true);
+  });
 });
 
 describe('isValidOriginEntry', () => {
@@ -53,6 +74,8 @@ describe('isValidOriginEntry', () => {
       'http://localhost:*',
       'https://*.a.com',
       'http://[::1]:3000',
+      'http://localhost:65535',
+      'https://1.2.3.4',
     ]) {
       expect(isValidOriginEntry(ok)).toBe(true);
     }
@@ -63,6 +86,12 @@ describe('isValidOriginEntry', () => {
       'https://*',
       'https://a.*.com',
       '*',
+      'http://localhost:99999',
+      'http://localhost:65536',
+      'https://1.2.3.999',
+      'http://[1]',
+      'http://[::1',
+      'https://*.1.2.3.4',
     ]) {
       expect(isValidOriginEntry(bad)).toBe(false);
     }

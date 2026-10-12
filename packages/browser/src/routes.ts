@@ -3,8 +3,9 @@
  * Framework adapters replace this with the router's real template via `setRoute()`.
  */
 
+import { isUuid } from './ids';
+
 const NUMERIC = /^\d+$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HEX = /^[0-9a-f]{12,}$/i;
 /** nanoid / cuid / base62 ids: long, mixes digits and letters, no word separators. */
 const OPAQUE = /^(?=.*\d)(?=.*[a-z])[a-z0-9_-]{16,}$/i;
@@ -14,7 +15,7 @@ const PREFIXED = /^[a-z]{2,6}[_-](?=.*\d)[a-z0-9]{4,}$/i;
 export function isIdSegment(segment: string): boolean {
   return (
     NUMERIC.test(segment) ||
-    UUID.test(segment) ||
+    isUuid(segment) ||
     HEX.test(segment) ||
     OPAQUE.test(segment) ||
     PREFIXED.test(segment)

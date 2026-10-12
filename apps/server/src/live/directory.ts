@@ -1,11 +1,14 @@
 import type { ElementSummary } from '@clicklore/protocol/api';
-import { type ClickHouseClient, select } from '../clickhouse/client';
+import type { ClickHouseClient } from '../clickhouse/client';
 import type { ElementDefRow, NormalizedBatch } from '../clickhouse/rows';
 import { Lru } from '../lib/lru';
 import { loadDescriptors } from '../queries/element-lookup';
+import { displayName, loadTraits, parseTraits } from '../queries/traits';
 
 const ELEMENT_CAPACITY = 20_000;
 const PERSON_CAPACITY = 20_000;
+/** An element id ClickHouse had no definition for is not looked up again for this long. */
+const MISSING_TTL_MS = 30_000;
 
 export interface Resolved {
   element(id: number): ElementSummary | null;
@@ -14,16 +17,7 @@ export interface Resolved {
 
 /** `{"name":"Jane"}` -> "Jane"; falls back to email; null when neither is a non-empty string. */
 export function nameFromTraits(json: string): string | null {
-  try {
-    const traits: unknown = JSON.parse(json);
-    if (!traits || typeof traits !== 'object') return null;
-    const { name, email } = traits as Record<string, unknown>;
-    if (typeof name === 'string' && name.trim()) return name.trim();
-    if (typeof email === 'string' && email.trim()) return email.trim();
-    return null;
-  } catch {
-    return null;
-  }
+  return displayName(parseTraits(json));
 }
 
 function summaryOf(def: ElementDefRow): ElementSummary {
@@ -43,17 +37,27 @@ function summaryOf(def: ElementDefRow): ElementSummary {
 /**
  * Element descriptors and person display names for the live stream. Fed for free by every
  * ingested batch (definitions and identify traits travel with it); anything not seen since the
- * process started is looked up in ClickHouse in one batched query per kind.
+ * process started is looked up in ClickHouse in one batched query per kind. Concurrent batches
+ * share the lookups in flight, and ids ClickHouse doesn't know are not asked for again for 30 s.
  */
 export class LiveDirectory {
   private readonly elements = new Lru<string, ElementSummary>(ELEMENT_CAPACITY);
+  /** element ids without a stored definition, until when (ms) not to look them up again */
+  private readonly missing = new Lru<string, number>(ELEMENT_CAPACITY);
   private readonly names = new Lru<string, string | null>(PERSON_CAPACITY);
+  /** lookups in flight by `e:` / `u:` key */
+  private readonly pending = new Map<string, Promise<void>>();
 
-  constructor(private readonly ch: ClickHouseClient) {}
+  constructor(
+    private readonly ch: ClickHouseClient,
+    private readonly now: () => number = Date.now,
+  ) {}
 
   learn(batch: NormalizedBatch): void {
     for (const def of batch.elements) {
-      this.elements.set(`${def.project_id}:${def.element_id}`, summaryOf(def));
+      const key = `${def.project_id}:${def.element_id}`;
+      this.elements.set(key, summaryOf(def));
+      this.missing.delete(key);
     }
     for (const person of batch.persons) {
       this.names.set(`${person.project_id}:${person.user_id}`, nameFromTraits(person.traits));
@@ -65,44 +69,75 @@ export class LiveDirectory {
     elementIds: Iterable<number>,
     userIds: Iterable<string>,
   ): Promise<Resolved> {
+    const now = this.now();
+    const waits = new Set<Promise<void>>();
     const missingElements = new Set<number>();
     for (const id of elementIds) {
-      if (id !== 0 && !this.elements.get(`${projectId}:${id}`)) missingElements.add(id);
+      const key = `${projectId}:${id}`;
+      if (id === 0 || this.elements.get(key)) continue;
+      const pending = this.pending.get(`e:${key}`);
+      if (pending) waits.add(pending);
+      else if ((this.missing.get(key) ?? 0) <= now) missingElements.add(id);
     }
     const missingUsers = new Set<string>();
     for (const id of userIds) {
-      if (id && this.names.get(`${projectId}:${id}`) === undefined) missingUsers.add(id);
+      const key = `${projectId}:${id}`;
+      if (!id || this.names.get(key) !== undefined) continue;
+      const pending = this.pending.get(`u:${key}`);
+      if (pending) waits.add(pending);
+      else missingUsers.add(id);
     }
-    await Promise.all([
-      this.loadElements(projectId, missingElements),
-      this.loadNames(projectId, missingUsers),
-    ]);
+    if (missingElements.size > 0) {
+      waits.add(
+        this.share(
+          [...missingElements].map((id) => `e:${projectId}:${id}`),
+          this.loadElements(projectId, missingElements),
+        ),
+      );
+    }
+    if (missingUsers.size > 0) {
+      waits.add(
+        this.share(
+          [...missingUsers].map((id) => `u:${projectId}:${id}`),
+          this.loadNames(projectId, missingUsers),
+        ),
+      );
+    }
+    await Promise.all(waits);
     return {
       element: (id) => (id === 0 ? null : (this.elements.get(`${projectId}:${id}`) ?? null)),
       personName: (userId) => (userId ? (this.names.get(`${projectId}:${userId}`) ?? null) : null),
     };
   }
 
+  /** Registers `load` as the lookup in flight for `keys` until it settles. */
+  private share(keys: string[], load: Promise<void>): Promise<void> {
+    const shared: Promise<void> = load.finally(() => {
+      for (const key of keys) if (this.pending.get(key) === shared) this.pending.delete(key);
+    });
+    for (const key of keys) this.pending.set(key, shared);
+    return shared;
+  }
+
   private async loadElements(projectId: number, ids: Set<number>): Promise<void> {
-    if (ids.size === 0) return;
-    // Not cached when missing: the definition may still be on its way to ClickHouse.
-    for (const [id, summary] of await loadDescriptors(this.ch, projectId, ids)) {
-      this.elements.set(`${projectId}:${id}`, summary);
+    const found = await loadDescriptors(this.ch, projectId, ids);
+    // A missing definition may still be on its way to ClickHouse (or arrive with a later batch,
+    // which `learn` picks up), so it is only remembered as missing for a short while.
+    const retryAt = this.now() + MISSING_TTL_MS;
+    for (const id of ids) {
+      const key = `${projectId}:${id}`;
+      const summary = found.get(id);
+      if (summary) this.elements.set(key, summary);
+      else this.missing.set(key, retryAt);
     }
   }
 
   private async loadNames(projectId: number, ids: Set<string>): Promise<void> {
-    if (ids.size === 0) return;
-    const rows = await select<{ user_id: string; traits: string }>(
-      this.ch,
-      `SELECT user_id, argMax(traits, updated_at) AS traits
-       FROM persons
-       WHERE project_id = {project:UInt32} AND user_id IN {ids:Array(String)}
-       GROUP BY user_id`,
-      { project: projectId, ids: [...ids] },
-    );
-    const found = new Map(rows.map((r) => [r.user_id, nameFromTraits(r.traits)]));
+    const traits = await loadTraits(this.ch, projectId, ids);
     // Identified users without traits are cached as "no name" so they aren't looked up again.
-    for (const id of ids) this.names.set(`${projectId}:${id}`, found.get(id) ?? null);
+    for (const id of ids) {
+      const found = traits.get(id);
+      this.names.set(`${projectId}:${id}`, found ? displayName(found) : null);
+    }
   }
 }

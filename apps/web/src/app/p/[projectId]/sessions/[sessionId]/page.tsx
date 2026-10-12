@@ -1,38 +1,54 @@
 import type { SessionDetailResponse } from '@clicklore/protocol/api';
-import { ChevronLeft } from 'lucide-react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Stat } from '@/components/metrics';
+import { cache } from 'react';
+import { BackLink } from '@/components/back-link';
+import { StatStrip } from '@/components/metrics';
 import { PageHeader } from '@/components/page-header';
-import { PersonName } from '@/components/person';
+import { PersonName, personLabel } from '@/components/person';
 import { SessionEnvironment } from '@/components/session-meta';
+import { LocalTime } from '@/components/time';
 import { Trail } from '@/components/trail';
 import { apiFetch } from '@/lib/api';
-import { formatCompact, formatDateTime, formatDuration } from '@/lib/format';
+import { formatCompact, formatDuration } from '@/lib/format';
 import type { ProjectPageProps } from '@/lib/params';
+import { getProjectContext } from '@/lib/project';
 
-export const metadata: Metadata = { title: 'Session' };
+type Props = ProjectPageProps<{ sessionId: string }>;
 
-export default async function SessionPage({ params }: ProjectPageProps<{ sessionId: string }>) {
-  const { projectId, sessionId } = await params;
-  const base = `/p/${projectId}`;
-  const data = await apiFetch<SessionDetailResponse>(
-    `/api/projects/${projectId}/sessions/${encodeURIComponent(decodeURIComponent(sessionId))}`,
-  );
+const getSession = cache((projectId: number, sessionId: string) =>
+  apiFetch<SessionDetailResponse>(
+    `/api/projects/${projectId}/sessions/${encodeURIComponent(sessionId)}`,
+  ),
+);
+
+async function load({ params }: Pick<Props, 'params'>) {
+  const [{ projectId, base }, { sessionId }] = await Promise.all([
+    getProjectContext(params),
+    params,
+  ]);
+  return { base, data: await getSession(projectId, decodeURIComponent(sessionId)) };
+}
+
+export async function generateMetadata(props: Props): Promise<Metadata> {
+  const { session: s } = (await load(props)).data;
+  return { title: `Session of ${personLabel(s.personId, s.userId)}` };
+}
+
+export default async function SessionPage(props: Props) {
+  const { base, data } = await load(props);
   const s = data.session;
   const personHref = `${base}/people/${encodeURIComponent(s.personId)}`;
 
   return (
     <>
-      <Link
-        href={personHref}
-        className="mb-3 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-      >
-        <ChevronLeft className="size-3.5" />
-        Person
-      </Link>
+      <BackLink href={personHref}>Person</BackLink>
       <PageHeader
-        title={`Session · ${formatDateTime(s.start)}`}
+        title={
+          <>
+            Session · <LocalTime iso={s.start} />
+          </>
+        }
         description={<SessionEnvironment session={s} />}
         actions={
           <Link
@@ -43,8 +59,9 @@ export default async function SessionPage({ params }: ProjectPageProps<{ session
           </Link>
         }
       />
-      <section className="mb-5 grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-4">
-        {[
+      <StatStrip
+        className="sm:grid-cols-4"
+        stats={[
           { label: 'Duration', value: formatDuration(s.durationMs) },
           { label: 'Pages', value: formatCompact(s.pages) },
           { label: 'Clicks', value: formatCompact(s.clicks) },
@@ -56,12 +73,8 @@ export default async function SessionPage({ params }: ProjectPageProps<{ session
               </span>
             ),
           },
-        ].map((m) => (
-          <div key={m.label} className="bg-card px-4 py-3">
-            <Stat label={m.label} value={m.value} />
-          </div>
-        ))}
-      </section>
+        ]}
+      />
       <div className="max-w-3xl">
         <Trail
           events={data.events}

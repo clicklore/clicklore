@@ -1,6 +1,7 @@
 import type { FrictionType } from '@clicklore/protocol';
 import type { FrictionCounts, FrictionIssue, FrictionResponse } from '@clicklore/protocol/api';
 import { type ClickHouseClient, chTimeToIso, select } from '../clickhouse/client';
+import { issueDetail } from './detail';
 import { describe, loadDescriptors } from './element-lookup';
 import { type DayRange, fillDays } from './range';
 import {
@@ -71,23 +72,14 @@ export async function queryFrictionIssues(
     people: r.people,
     lastSeen: chTimeToIso(r.last_ts),
     sampleSessionId: r.sample_session || null,
-    detail: issueDetail(r),
+    detail: issueDetail({
+      type: r.type,
+      lastMessage: r.last_message,
+      lastStatus: r.last_status,
+      avgBurst: r.avg_burst,
+      p75DurationMs: r.p75_duration,
+    }),
   }));
-}
-
-function issueDetail(r: IssueRow): string | null {
-  switch (r.type) {
-    case 'rage_click':
-      return `${Math.round(r.avg_burst)} clicks per burst on average`;
-    case 'error_click':
-      return r.last_message || null;
-    case 'failed_action':
-      return `${r.last_status === 0 ? 'Network error' : `HTTP ${r.last_status}`}${r.last_message ? ` · ${r.last_message}` : ''}`;
-    case 'slow_interaction':
-      return `p75 response ${r.p75_duration} ms`;
-    default:
-      return null;
-  }
 }
 
 export async function queryFriction(

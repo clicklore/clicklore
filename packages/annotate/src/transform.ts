@@ -1,16 +1,22 @@
+import { extname } from 'node:path';
 import { ANNOTATION_ATTR, formatAnnotation } from '@clicklore/protocol';
 import { MagicString, type SourceMap } from 'magic-string';
-import { parseSync } from 'oxc-parser';
+import { parseSync, visitorKeys } from 'oxc-parser';
 import {
   fileComponent,
   INTERACTIVE_ROLES,
   isClickProp,
+  isDomTag,
   isInteractionProp,
   isInteractiveTag,
   isSkippedTag,
   relativeSource,
 } from './heuristics';
 import { type AnnotateOptions, isIncluded } from './options';
+import { elementShape, isKeyAttribute, type SignatureAttribute, Signatures } from './signature';
+
+/** Cheap test for JSX (`<tag`, `<>`) so most non-JSX files are never parsed. */
+export const JSX_HINT = /<[A-Za-z_$>]/;
 
 interface AstNode {
   type: string;
@@ -57,6 +63,7 @@ function isComponentInitializer(value: unknown): boolean {
     switch (current.type) {
       case 'ArrowFunctionExpression':
       case 'FunctionExpression':
+      case 'ClassExpression':
         return true;
       case 'CallExpression':
         current = Array.isArray(current.arguments) ? current.arguments[0] : undefined;
@@ -74,15 +81,20 @@ function isComponentInitializer(value: unknown): boolean {
   return false;
 }
 
+/** Named functions and classes (declarations or expressions, as in `memo(function SaveBar…)`). */
 function componentName(node: AstNode): string | undefined {
-  if (
-    node.type !== 'FunctionDeclaration' &&
-    node.type !== 'ClassDeclaration' &&
-    !(node.type === 'VariableDeclarator' && isComponentInitializer(node.init))
-  ) {
-    return undefined;
+  let name: string | undefined;
+  switch (node.type) {
+    case 'FunctionDeclaration':
+    case 'FunctionExpression':
+    case 'ClassDeclaration':
+    case 'ClassExpression':
+      name = identifierName(node.id);
+      break;
+    case 'VariableDeclarator':
+      if (isComponentInitializer(node.init)) name = identifierName(node.id);
+      break;
   }
-  const name = identifierName(node.id);
   return name && /^[A-Z]/.test(name) ? name : undefined;
 }
 
@@ -92,15 +104,33 @@ function literalString(value: unknown): string | undefined {
   return value.type === 'Literal' && typeof value.value === 'string' ? value.value : undefined;
 }
 
-function openingInfo(node: AstNode): { clickable: boolean; insertion: number } | undefined {
+/** Source text of an attribute value: the string of a literal, the code of an expression. */
+function valueText(value: unknown, code: string): string {
+  if (!isNode(value)) return '';
+  if (value.type === 'Literal' && typeof value.value === 'string') return value.value;
+  const inner = value.type === 'JSXExpressionContainer' ? value.expression : value;
+  return isNode(inner) ? code.slice(inner.start, inner.end) : '';
+}
+
+interface Opening {
+  clickable: boolean;
+  insertion: number;
+  shape: string;
+}
+
+function openingInfo(node: AstNode, code: string): Opening | undefined {
   if (!isNode(node.name)) return undefined;
   const tag = jsxName(node.name);
   if (!tag || isSkippedTag(tag)) return undefined;
+  // Lowercase tags and factories such as motion.div must render DOM elements.
+  const last = tag.slice(tag.lastIndexOf('.') + 1);
+  if (/^[a-z]/.test(last) && !isDomTag(last)) return undefined;
   const component = node.name.type === 'JSXMemberExpression' || /^[A-Z]/.test(tag);
   let interactive = false;
   let clickable = false;
   let navigation = false;
   let role = false;
+  const attributes: SignatureAttribute[] = [];
 
   if (Array.isArray(node.attributes)) {
     for (const attribute of node.attributes) {
@@ -112,6 +142,8 @@ function openingInfo(node: AstNode): { clickable: boolean; insertion: number } |
       if (isClickProp(name)) clickable = true;
       if (name === 'href' || (component && name === 'to')) navigation = true;
       if (name === 'role') role = INTERACTIVE_ROLES.has(literalString(attribute.value) ?? '');
+      const keyed = /^on[A-Z]/.test(name) || isKeyAttribute(name);
+      attributes.push([name, keyed ? valueText(attribute.value, code) : undefined]);
     }
   }
 
@@ -121,7 +153,7 @@ function openingInfo(node: AstNode): { clickable: boolean; insertion: number } |
 
   // Generic JSX type arguments must stay attached to the tag name.
   const insertion = isNode(node.typeArguments) ? node.typeArguments.end : node.name.end;
-  return { clickable, insertion };
+  return { clickable, insertion, shape: elementShape(tag, attributes) };
 }
 
 function lineStarts(code: string): number[] {
@@ -157,7 +189,9 @@ function walk(root: AstNode, fallback: string, visit: (node: AstNode, component:
     const { node } = entry;
     const component = componentName(node) ?? entry.component;
     visit(node, component);
-    for (const value of Object.values(node)) {
+    // oxc's child keys skip scalar fields, which makes the walk about a third faster.
+    for (const key of visitorKeys[node.type] ?? Object.keys(node)) {
+      const value = node[key];
       if (isNode(value)) stack.push({ node: value, component });
       else if (Array.isArray(value)) {
         for (const child of value) {
@@ -168,18 +202,24 @@ function walk(root: AstNode, fallback: string, visit: (node: AstNode, component:
   }
 }
 
+/** TypeScript only allows JSX in `.tsx`; everything else the options include is parsed as JSX. */
+function parserLang(filename: string): 'tsx' | 'jsx' | undefined {
+  const extension = extname(filename);
+  if (extension === '.tsx') return 'tsx';
+  return extension === '.ts' || extension === '.mts' || extension === '.cts' ? undefined : 'jsx';
+}
+
 export function annotateJsx(
   code: string,
   filename: string,
   options: AnnotateOptions,
 ): { code: string; map: SourceMap } | null {
-  if (!code.includes('<') || !/\.[jt]sx$/.test(filename) || !isIncluded(filename, options)) {
-    return null;
-  }
+  const lang = parserLang(filename);
+  if (!lang || !JSX_HINT.test(code) || !isIncluded(filename, options)) return null;
 
   let program: unknown;
   try {
-    const parsed = parseSync(filename, code, { lang: filename.endsWith('.tsx') ? 'tsx' : 'jsx' });
+    const parsed = parseSync(filename, code, { lang });
     if (parsed.errors.some((error) => error.severity === 'Error')) return null;
     program = parsed.program;
   } catch {
@@ -187,27 +227,32 @@ export function annotateJsx(
   }
   if (!isNode(program)) return null;
 
-  const starts = lineStarts(code);
-  const source = relativeSource(filename, options.root ?? process.cwd());
-  const s = new MagicString(code);
-  let changed = false;
+  const elements: Array<Opening & { component: string; start: number }> = [];
   walk(program, fileComponent(filename), (node, component) => {
     if (node.type !== 'JSXOpeningElement') return;
-    const info = openingInfo(node);
-    if (!info) return;
-    const value = formatAnnotation({
-      interactive: info.clickable,
-      component,
-      source: `${source}:${lineAt(starts, node.start)}`,
-    });
-    s.appendLeft(info.insertion, ` ${ANNOTATION_ATTR}={${JSON.stringify(value)}}`);
-    changed = true;
+    const info = openingInfo(node, code);
+    if (info) elements.push({ ...info, component, start: node.start });
   });
+  if (!elements.length) return null;
 
-  return changed
-    ? {
-        code: s.toString(),
-        map: s.generateMap({ hires: 'boundary', source: filename, includeContent: true }),
-      }
-    : null;
+  // Signature ordinals follow source order; the walk does not.
+  elements.sort((a, b) => a.start - b.start);
+  const starts = lineStarts(code);
+  const source = relativeSource(filename, options.root ?? process.cwd());
+  const signatures = new Signatures();
+  const s = new MagicString(code);
+  for (const element of elements) {
+    const value = formatAnnotation({
+      interactive: element.clickable,
+      component: element.component,
+      source: `${source}:${lineAt(starts, element.start)}`,
+      signature: signatures.next(element.component, element.shape),
+    });
+    s.appendLeft(element.insertion, ` ${ANNOTATION_ATTR}={${JSON.stringify(value)}}`);
+  }
+
+  return {
+    code: s.toString(),
+    map: s.generateMap({ hires: 'boundary', source: filename, includeContent: true }),
+  };
 }

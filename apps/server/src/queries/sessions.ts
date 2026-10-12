@@ -7,6 +7,8 @@ import type {
 } from '@clicklore/protocol/api';
 import { type ClickHouseClient, chTimeToIso, select } from '../clickhouse/client';
 import { notFound } from '../http/errors';
+import { isUuid } from '../lib/uuid';
+import { eventDetail } from './detail';
 import { describe, loadDescriptors } from './element-lookup';
 import { queryPeople } from './people';
 import type { DayRange } from './range';
@@ -51,15 +53,14 @@ const SESSION_COLUMNS = `
 const PERSON_MATCH =
   "(user_id = {person:String} OR ({anonOk:UInt8} = 1 AND user_id = '' AND anon_id = {anon:UUID}))";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ZERO_UUID = '00000000-0000-0000-0000-000000000000';
 
 export function personParams(personId: string): { person: string; anon: string; anonOk: number } {
-  const isUuid = UUID.test(personId);
+  const anonymous = isUuid(personId);
   return {
     person: personId,
-    anon: isUuid ? personId.toLowerCase() : ZERO_UUID,
-    anonOk: isUuid ? 1 : 0,
+    anon: anonymous ? personId.toLowerCase() : ZERO_UUID,
+    anonOk: anonymous ? 1 : 0,
   };
 }
 
@@ -80,6 +81,10 @@ export async function queryPersonDetail(
        GROUP BY element_id ORDER BY n DESC LIMIT 10`,
       params,
     ),
+    // The inner lookup uses the user/anon skip indexes and skips rows that ended before the range.
+    // Filtering partial rows on `end_ts` is safe because a session's end is the max over its
+    // rows: one that reaches into the range has a row that does (a bound on the min `start_ts`
+    // as well could drop sessions spanning the range). The outer query merges all rows.
     select<SessionAgg>(
       ch,
       `SELECT ${SESSION_COLUMNS}
@@ -87,7 +92,8 @@ export async function queryPersonDetail(
        WHERE project_id = {project:UInt32}
          AND session_id IN (SELECT session_id FROM sessions
                             WHERE project_id = {project:UInt32}
-                              AND (user_id = {person:String} OR ({anonOk:UInt8} = 1 AND anon_id = {anon:UUID})))
+                              AND (user_id = {person:String} OR ({anonOk:UInt8} = 1 AND anon_id = {anon:UUID}))
+                              AND toDate(end_ts) >= {from:Date})
        GROUP BY session_id
        HAVING toDate(s_start) <= {to:Date} AND toDate(s_end) >= {from:Date}
        ORDER BY s_start DESC
@@ -118,8 +124,9 @@ interface TrailRow {
   label: string;
   name: string;
   message: string;
+  value: string;
   duration_ms: number;
-  n: number;
+  count: number;
   status: number;
   scroll_depth: number;
   props: Record<string, string>;
@@ -146,7 +153,7 @@ export async function querySession(
   const events = await select<TrailRow>(
     ch,
     `SELECT ts, type, route, path, element_id, label,
-            name, message, duration_ms, count AS n, status, scroll_depth, props
+            name, message, value, duration_ms, count, status, scroll_depth, props
      FROM events
      WHERE project_id = {project:UInt32}
        AND toDate(ts) BETWEEN toDate({start:DateTime64(3, 'UTC')}) AND toDate({end:DateTime64(3, 'UTC')})
@@ -181,39 +188,11 @@ export async function querySession(
         path: e.path || null,
         element: e.element_id === 0 ? null : describe(descriptors, e.element_id),
         label: e.label || null,
-        detail: trailDetail(e),
+        detail: eventDetail(e),
         durationMs: e.duration_ms || null,
       }),
     ),
   };
-}
-
-function trailDetail(e: TrailRow): string | null {
-  switch (e.type) {
-    case 'pageview':
-      return e.props.title ?? null;
-    case 'page_leave':
-      return `${Math.round(e.duration_ms / 1000)}s on page · ${e.scroll_depth}% scrolled`;
-    case 'rage_click':
-      return `${e.n} rapid clicks`;
-    case 'error':
-    case 'error_click':
-      return e.message || null;
-    case 'failed_action':
-      return `${e.status === 0 ? 'Network error' : `HTTP ${e.status}`}${e.message ? ` · ${e.message}` : ''}`;
-    case 'slow_interaction':
-      return `${e.duration_ms} ms to respond`;
-    case 'quick_back':
-      return `left after ${(e.duration_ms / 1000).toFixed(1)}s`;
-    case 'form_abandon':
-      return `${e.n} field${e.n === 1 ? '' : 's'} filled, not submitted`;
-    case 'custom':
-      return e.name;
-    case 'session_start':
-      return e.props.referrer ? `from ${e.props.referrer}` : null;
-    default:
-      return null;
-  }
 }
 
 function toSessionRow(s: SessionAgg): SessionRow {

@@ -62,11 +62,9 @@ export function createTransport(endpoint: string, fetchImpl: typeof fetch): Tran
       if (json.length >= KEEPALIVE_LIMIT) return false;
       const blob = new Blob([json], { type: 'text/plain;charset=UTF-8' });
       try {
-        if (navigator.sendBeacon?.(endpoint, blob)) return true;
-      } catch {
-        // fall through to keepalive fetch
-      }
-      try {
+        // `false` means the browser refused to queue it (quota): report that, so the batch is
+        // kept for a retry instead of being handed to a keepalive fetch that would fail the same way.
+        if (typeof navigator.sendBeacon === 'function') return navigator.sendBeacon(endpoint, blob);
         void fetchImpl(endpoint, {
           method: 'POST',
           body: blob,

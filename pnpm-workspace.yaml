@@ -7,4 +7,3 @@ onlyBuiltDependencies:
   - esbuild
   - sharp
   - '@biomejs/biome'
-  - unrs-resolver

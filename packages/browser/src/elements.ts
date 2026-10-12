@@ -107,7 +107,7 @@ function textOf(el: Element | null | undefined): string {
   return el?.textContent ?? '';
 }
 
-function labelledBy(el: Element): string {
+export function labelledBy(el: Element): string {
   const ids = el.getAttribute('aria-labelledby');
   if (!ids) return '';
   const doc = el.ownerDocument;
@@ -133,6 +133,10 @@ function iconLabel(el: Element): string {
 export function rawLabel(el: Element, kind: ElementKind): string {
   const aria = el.getAttribute('aria-label') || labelledBy(el);
   if (aria) return aria;
+  // Rich-text editors are fields: their text is what the user typed.
+  if ((el as HTMLElement).isContentEditable || el.getAttribute('role') === 'textbox') {
+    return el.getAttribute('aria-placeholder') || '';
+  }
   if (kind === 'input' || kind === 'textarea' || kind === 'select') return fieldLabel(el);
   if (el.localName === 'input') {
     const input = el as HTMLInputElement;
@@ -153,6 +157,12 @@ export function rawLabel(el: Element, kind: ElementKind): string {
 const UNSTABLE_ID =
   /\d{3,}|^:|:r[0-9a-z]+:|^radix-|^headlessui-|^react-aria|^mui-|^ember\d|^[a-f0-9-]{16,}$/i;
 const TEST_ATTRS = ['data-testid', 'data-test', 'data-cy', 'data-qa'];
+const MAX_SELECTOR_VALUE = 40;
+
+/** A test id or name worth putting in a selector: not generated, cut to a bounded length. */
+function stableValue(value: string | null): string | null {
+  return value && !UNSTABLE_ID.test(value) ? truncate(value, MAX_SELECTOR_VALUE) : null;
+}
 
 /** Short selector built only from attributes that survive restyling and re-renders. */
 export function stableSelector(el: Element): string {
@@ -160,16 +170,16 @@ export function stableSelector(el: Element): string {
   let cur: Element | null = el;
   for (let depth = 0; cur && depth < 4 && cur.localName !== 'body'; depth++) {
     let part = cur.localName;
-    if (cur.id && cur.id.length < 40 && !UNSTABLE_ID.test(cur.id)) {
+    if (cur.id && cur.id.length < MAX_SELECTOR_VALUE && !UNSTABLE_ID.test(cur.id)) {
       parts.unshift(`${part}#${cur.id}`);
       break;
     }
-    const testAttr = TEST_ATTRS.find((a) => cur!.hasAttribute(a));
+    const testAttr = TEST_ATTRS.find((a) => stableValue(cur!.getAttribute(a)));
     if (testAttr) {
-      parts.unshift(`${part}[${testAttr}="${cur.getAttribute(testAttr)}"]`);
+      parts.unshift(`${part}[${testAttr}="${stableValue(cur.getAttribute(testAttr))}"]`);
       break;
     }
-    const name = cur.getAttribute('name');
+    const name = stableValue(cur.getAttribute('name'));
     if (name) part += `[name="${name}"]`;
     else if (cur.localName === 'input') part += `[type=${(cur as HTMLInputElement).type}]`;
     parts.unshift(part);
@@ -206,12 +216,6 @@ export interface DescribeOptions {
   maskAllText: boolean;
 }
 
-export interface Described {
-  def: ElementDef;
-  /** current label, used to detect label variants for annotated/tracked elements */
-  label: string;
-}
-
 /** The element's current caption, cleaned and redacted; empty when masked. */
 export function labelOf(el: Element, kind: ElementKind, maskAllText: boolean): string {
   if (maskAllText || el.closest(`[${MASK_ATTR}]`) !== null) return '';
@@ -219,7 +223,7 @@ export function labelOf(el: Element, kind: ElementKind, maskAllText: boolean): s
 }
 
 /** Builds the element definition (and its stable id) for any element. */
-export function describe(el: Element, opts: DescribeOptions): Described {
+export function describe(el: Element, opts: DescribeOptions): ElementDef {
   const kind = kindOf(el);
   const annotation = parseAnnotation(el.getAttribute(ANNOTATION_ATTR));
   const track = el.getAttribute(opts.trackAttr) || undefined;
@@ -227,7 +231,16 @@ export function describe(el: Element, opts: DescribeOptions): Described {
   const selector = annotation || track ? undefined : stableSelector(el);
   const route = selector && el.closest(CHROME) ? ANY_ROUTE : opts.route;
   const def: ElementDef = {
-    id: elementId({ kind, track, source: annotation?.source, route, label, selector }),
+    id: elementId({
+      kind,
+      track,
+      source: annotation?.source,
+      component: annotation?.component,
+      signature: annotation?.signature,
+      route,
+      label,
+      selector,
+    }),
     k: kind,
     tag: el.localName,
   };
@@ -240,7 +253,7 @@ export function describe(el: Element, opts: DescribeOptions): Described {
   if (selector) def.sel = selector;
   const h = kind === 'link' ? hrefPath(el) : undefined;
   if (h) def.h = h;
-  return { def, label };
+  return def;
 }
 
 export function isIgnored(el: Element): boolean {
@@ -250,12 +263,15 @@ export function isIgnored(el: Element): boolean {
 /**
  * Finds the element a user meant to interact with: the nearest interactive element on the event
  * path, falling back to a `cursor: pointer` ancestor (catches `div onClick` without annotations).
+ * Null for clicks on a label with a control: the browser follows them with a click on the
+ * control, and that one is the interaction.
  */
 export function resolveTarget(path: readonly EventTarget[], interactive: string): Element | null {
   let firstElement: Element | null = null;
   for (const node of path) {
     if (!(node instanceof Element)) continue;
     if (node.localName === 'body' || node.localName === 'html') break;
+    if (node.localName === 'label' && (node as HTMLLabelElement).control) return null;
     firstElement ??= node;
     if (node.matches(interactive)) return node;
   }

@@ -156,6 +156,7 @@ export const queryEvents = defineTool<Args>({
       ctx.ch,
       `SELECT ${metric} AS n, uniq(person_hash) AS n_people FROM events WHERE ${where}`,
       params,
+      ctx.query,
     );
     const summary = {
       window: {
@@ -182,6 +183,7 @@ export const queryEvents = defineTool<Args>({
         ...params,
         limit: args.limit ?? (args.groupBy === 'hour' || args.groupBy === 'day' ? 50 : 10),
       },
+      ctx.query,
     );
     return {
       label,

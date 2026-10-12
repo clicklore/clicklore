@@ -2,11 +2,12 @@ import type { AiStatusResponse } from '@clicklore/protocol/api';
 import { HttpError } from '../http/errors';
 import {
   AiError,
+  type ChatModel,
   type ChatRequest,
   type ChatResult,
-  type FireworksClient,
   type StreamEvent,
-} from './fireworks';
+} from './model';
+import type { TokenUsage } from './pricing';
 import type { AiPurpose, AiUsage } from './usage';
 
 export interface CallMeta {
@@ -26,6 +27,13 @@ export function aiHttpError(error: unknown): HttpError {
     if (error.code === 'timeout')
       return new HttpError(504, 'ai_timeout', 'The AI model took too long to answer');
     if (error.code === 'aborted') return new HttpError(499, 'ai_aborted', 'Cancelled');
+    if (error.code === 'truncated' || error.code === 'bad_response') {
+      return new HttpError(
+        502,
+        'ai_bad_response',
+        'The AI model gave an unusable answer. Try again.',
+      );
+    }
     return new HttpError(
       502,
       'ai_unavailable',
@@ -41,7 +49,7 @@ export function aiHttpError(error: unknown): HttpError {
  */
 export class AiService {
   constructor(
-    private readonly client: FireworksClient | null,
+    private readonly client: ChatModel | null,
     readonly usage: AiUsage,
   ) {}
 
@@ -53,7 +61,7 @@ export class AiService {
     return this.client?.model ?? null;
   }
 
-  requireEnabled(): FireworksClient {
+  requireEnabled(): ChatModel {
     if (!this.client) {
       throw new HttpError(503, 'ai_disabled', 'AI features are not configured on this server');
     }
@@ -65,6 +73,10 @@ export class AiService {
     await this.usage.assertWithinBudget(projectId);
   }
 
+  async withinBudget(projectId: number): Promise<boolean> {
+    return this.enabled && (await this.usage.withinBudget(projectId));
+  }
+
   async complete(meta: CallMeta, request: ChatRequest): Promise<Accounted<ChatResult>> {
     const client = this.requireEnabled();
     const started = performance.now();
@@ -73,7 +85,7 @@ export class AiService {
       const costUsd = await this.record(meta, client.model, result, true);
       return { value: result, costUsd };
     } catch (error) {
-      await this.recordFailure(meta, client.model, started);
+      await this.recordFailure(meta, client.model, started, estimateUsage(request, ''));
       throw error;
     }
   }
@@ -85,16 +97,18 @@ export class AiService {
   ): AsyncGenerator<StreamEvent & { costUsd?: number }> {
     const client = this.requireEnabled();
     const started = performance.now();
+    let streamed = '';
     try {
       for await (const event of client.stream(request)) {
         if (event.type === 'done') {
           yield { ...event, costUsd: await this.record(meta, client.model, event.result, true) };
         } else {
+          streamed += event.text;
           yield event;
         }
       }
     } catch (error) {
-      await this.recordFailure(meta, client.model, started);
+      await this.recordFailure(meta, client.model, started, estimateUsage(request, streamed));
       throw error;
     }
   }
@@ -112,15 +126,28 @@ export class AiService {
     return this.usage.record({ ...meta, model, usage: result.usage, ms: result.ms, ok });
   }
 
-  private async recordFailure(meta: CallMeta, model: string, started: number): Promise<void> {
+  private async recordFailure(
+    meta: CallMeta,
+    model: string,
+    started: number,
+    usage: TokenUsage,
+  ): Promise<void> {
     await this.usage
-      .record({
-        ...meta,
-        model,
-        usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0 },
-        ms: Math.round(performance.now() - started),
-        ok: false,
-      })
+      .record({ ...meta, model, usage, ms: Math.round(performance.now() - started), ok: false })
       .catch(() => undefined);
   }
+}
+
+/**
+ * Failed, timed-out and cancelled calls report no usage, but the provider may still bill the
+ * prompt and whatever was generated, so they count against the budget at ~4 characters a token.
+ */
+function estimateUsage(request: ChatRequest, output: string): TokenUsage {
+  const prompt =
+    JSON.stringify(request.messages).length + JSON.stringify(request.tools ?? []).length;
+  return {
+    inputTokens: Math.ceil(prompt / 4),
+    cachedTokens: 0,
+    outputTokens: Math.ceil(output.length / 4),
+  };
 }

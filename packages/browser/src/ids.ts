@@ -34,7 +34,15 @@ export function uuidv7(now = Date.now()): string {
   return format(b);
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Random base36 id (64 bits), e.g. batch ids the server uses to drop repeated sends. */
+export function randomId(): string {
+  const view = new DataView(randomBytes(8).buffer);
+  return view.getUint32(0).toString(36) + view.getUint32(4).toString(36).padStart(7, '0');
+}
+
+/** UUID pattern, shared by the id check, the route heuristic and text redaction. */
+export const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const UUID_RE = new RegExp(`^${UUID_PATTERN}$`, 'i');
 
 export function isUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_RE.test(value);

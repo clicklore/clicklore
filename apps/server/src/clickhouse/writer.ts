@@ -11,7 +11,13 @@ import type { ElementDefRow, EventRow, PersonRow } from './rows';
  * for bad data, the batch is bisected so only the request(s) with offending rows fail.
  *
  * Durable tables (events) make callers wait. Background tables (element definitions, persons)
- * never fail a request: failures are logged and retried on later flushes.
+ * never fail a request: failures are logged and retried on later flushes, and rows that are
+ * finally dropped are reported to the writer's `onDropped` callback.
+ *
+ * Inserts are bounded server-side (`max_execution_time`): when ClickHouse gives up, it rolls the
+ * insert back, so a 503 means "not stored" and the SDK's retry does not duplicate rows. (Caveat:
+ * ClickHouse writes the target table's part before it runs the materialized views, so a timeout
+ * while the views run can still leave the raw rows stored.)
  */
 
 /** The rows of this request were rejected by ClickHouse as invalid data (-> HTTP 400). */
@@ -37,7 +43,7 @@ export interface TableOptions {
   maxQueuedRows: number;
   /** concurrent inserts per table */
   maxInflight: number;
-  /** abort an insert after this long (keep below the HTTP request timeout) */
+  /** ClickHouse cancels (and rolls back) an insert after this long; the client waits a bit longer */
   insertTimeoutMs: number;
   /** background tables retry failed chunks this many times before dropping them */
   maxAttempts: number;
@@ -55,12 +61,23 @@ interface Waiter {
   reject: (error: Error) => void;
 }
 
+/** Called with background rows that will never be stored (queue full, data error, retries exhausted). */
+export type DroppedHandler<Row> = (rows: Row[]) => void;
+
 interface Chunk<Row> {
   rows: Row[];
   /** set for durable writes */
   waiter?: Waiter;
+  /** set for background writes */
+  onDropped?: DroppedHandler<Row>;
   attempts: number;
 }
+
+/**
+ * The HTTP client only gives up this long after ClickHouse would have: a backstop for a hung
+ * connection, so the outcome of an insert is ClickHouse's own (stored, or failed and rolled back).
+ */
+const CLIENT_TIMEOUT_MARGIN_MS = 10_000;
 
 /** ClickHouse error types that mean "this data is invalid", as opposed to an outage. */
 const DATA_ERROR =
@@ -103,13 +120,14 @@ class TableBuffer<Row> {
   }
 
   /** Fire-and-forget; returns false when the queue is full and the rows were dropped. */
-  writeInBackground(rows: Row[]): boolean {
+  writeInBackground(rows: Row[], onDropped?: DroppedHandler<Row>): boolean {
     if (rows.length === 0) return true;
     if (this.queuedRows + rows.length > this.options.maxQueuedRows) {
       this.onError?.(this.table, new BackpressureError('queue full'), rows.length, true);
+      onDropped?.(rows);
       return false;
     }
-    this.enqueue({ rows, attempts: 0 });
+    this.enqueue({ rows, attempts: 0, ...(onDropped && { onDropped }) });
     return true;
   }
 
@@ -143,7 +161,7 @@ class TableBuffer<Row> {
       const rows = group.reduce((n, c) => n + c.rows.length, 0);
       this.inflight++;
       this.inflightRows += rows;
-      void this.insertGroup(group, false).finally(() => {
+      void this.insertGroup(group).finally(() => {
         this.inflight--;
         this.inflightRows -= rows;
         if (this.pending.length > 0) {
@@ -172,26 +190,30 @@ class TableBuffer<Row> {
 
   /**
    * Inserts the group; on a data error, bisects to isolate the offending chunks so the other
-   * requests in the same flush still succeed. `knownBad` skips re-inserting a group that just failed.
+   * requests in the same flush still succeed. `rejectedWith` is the data error of a parent group
+   * whose other half was then stored: the bad rows must be in this group, so it is split (or
+   * failed, when it is a single chunk) without inserting it whole again.
+   * Resolves true when every chunk of the group was stored.
    */
-  private async insertGroup(group: Chunk<Row>[], knownBad: boolean): Promise<void> {
-    let error: unknown = null;
-    if (!knownBad) {
+  private async insertGroup(group: Chunk<Row>[], rejectedWith?: unknown): Promise<boolean> {
+    let error = rejectedWith;
+    if (rejectedWith === undefined) {
       try {
         await this.insert(group.flatMap((c) => c.rows));
         for (const chunk of group) chunk.waiter?.resolve();
-        return;
+        return true;
       } catch (e) {
         error = e;
       }
     }
-    if (group.length > 1 && (knownBad || isDataError(error))) {
+    if (group.length > 1 && isDataError(error)) {
       const middle = Math.ceil(group.length / 2);
-      await this.insertGroup(group.slice(0, middle), false);
-      await this.insertGroup(group.slice(middle), false);
-      return;
+      const leftStored = await this.insertGroup(group.slice(0, middle));
+      await this.insertGroup(group.slice(middle), leftStored ? error : undefined);
+      return false;
     }
     for (const chunk of group) this.fail(chunk, error);
+    return false;
   }
 
   private fail(chunk: Chunk<Row>, error: unknown): void {
@@ -212,7 +234,10 @@ class TableBuffer<Row> {
       chunk.attempts < this.options.maxAttempts &&
       this.queuedRows + n <= this.options.maxQueuedRows;
     this.onError?.(this.table, error, n, !retry);
-    if (!retry) return;
+    if (!retry) {
+      chunk.onDropped?.(chunk.rows);
+      return;
+    }
     // exponential backoff (400ms, 800ms, ... ~12s in total) rides out short ClickHouse restarts
     this.delayedRows += n;
     setTimeout(
@@ -229,10 +254,16 @@ class TableBuffer<Row> {
       table: this.table,
       values: rows,
       format: 'JSONEachRow',
-      abort_signal: AbortSignal.timeout(this.options.insertTimeoutMs),
-      // One synchronous block per insert keeps a failed insert all-or-nothing, which the
-      // per-request retry relies on (no partially written batches to duplicate).
-      clickhouse_settings: { async_insert: 0, input_format_parallel_parsing: 0 },
+      abort_signal: AbortSignal.timeout(this.options.insertTimeoutMs + CLIENT_TIMEOUT_MARGIN_MS),
+      clickhouse_settings: {
+        // One synchronous block per insert keeps a failed insert all-or-nothing, which the
+        // per-request retry relies on (no partially written batches to duplicate).
+        async_insert: 0,
+        input_format_parallel_parsing: 0,
+        // Server-side deadline: unlike a client-side abort, ClickHouse then fails the insert
+        // instead of possibly committing it after we already answered 503.
+        max_execution_time: Math.ceil(this.options.insertTimeoutMs / 1000),
+      },
     });
   }
 
@@ -284,9 +315,9 @@ export class Writer {
     return this.events.write(rows);
   }
 
-  /** Best effort, never fails the caller. */
-  writeElements(rows: ElementDefRow[]): void {
-    this.elements.writeInBackground(rows);
+  /** Best effort, never fails the caller; `onDropped` gets the rows that will never be stored. */
+  writeElements(rows: ElementDefRow[], onDropped?: DroppedHandler<ElementDefRow>): void {
+    this.elements.writeInBackground(rows, onDropped);
   }
 
   /** Best effort, never fails the caller. */

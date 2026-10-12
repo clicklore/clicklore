@@ -1,6 +1,7 @@
 import type { Activity } from './context';
 
-interface Window_ {
+/** One open watch window: did anything happen while it was open? */
+interface WatchWindow {
   active: boolean;
 }
 
@@ -9,7 +10,7 @@ interface Window_ {
  * window is open, so idle pages pay nothing.
  */
 export function createActivity(doc: Document): Activity & { dispose(): void } {
-  const open = new Set<Window_>();
+  const open = new Set<WatchWindow>();
   let observer: MutationObserver | null = null;
   const signal = () => {
     for (const w of open) w.active = true;
@@ -41,7 +42,7 @@ export function createActivity(doc: Document): Activity & { dispose(): void } {
   return {
     signal,
     watch(ms, done) {
-      const w: Window_ = { active: false };
+      const w: WatchWindow = { active: false };
       open.add(w);
       start();
       const finish = () => {

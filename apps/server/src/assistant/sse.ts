@@ -1,4 +1,5 @@
 import type { FastifyReply } from 'fastify';
+import { endEventStream, trackStream } from '../http/streams';
 
 const HEARTBEAT_MS = 15_000;
 
@@ -27,8 +28,15 @@ export function openSse(reply: FastifyReply): SseStream {
   const controller = new AbortController();
   const heartbeat = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
   heartbeat.unref();
+  // Server shutdown: stop the work behind the stream (model calls) and close the connection.
+  const untrack = trackStream(reply, () => {
+    controller.abort();
+    clearInterval(heartbeat);
+    endEventStream(res);
+  });
   // ServerResponse 'close' also fires after a normal end; only an early close is a disconnect.
   res.on('close', () => {
+    untrack();
     clearInterval(heartbeat);
     if (!res.writableEnded) controller.abort();
   });

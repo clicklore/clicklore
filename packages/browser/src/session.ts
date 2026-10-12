@@ -46,7 +46,13 @@ export class Sessions {
     return stored.last >= mem.last ? stored : mem;
   }
 
-  start(now: number): string {
+  /** Forgets the session here and in storage (opt-out, reset): the next event starts a new one. */
+  clear(): void {
+    this.record = null;
+    this.store.remove(KEY);
+  }
+
+  private start(now: number): string {
     this.record = { id: uuidv7(now), last: now };
     this.write();
     return this.record.id;

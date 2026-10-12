@@ -55,6 +55,7 @@ export async function personNames(
      WHERE project_id = {project:UInt32} AND user_id IN {ids:Array(String)}
      GROUP BY user_id`,
     { project: ctx.projectId, ids },
+    ctx.query,
   );
   for (const r of rows) out.set(r.user_id, { name: r.name || null, email: r.email || null });
   return out;

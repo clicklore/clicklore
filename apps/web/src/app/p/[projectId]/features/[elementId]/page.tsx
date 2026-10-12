@@ -1,44 +1,53 @@
-import type { ElementDetailResponse } from '@clicklore/protocol/api';
-import { ChevronLeft } from 'lucide-react';
+import type { ElementDetailResponse, Range, RangeQuery } from '@clicklore/protocol/api';
 import type { Metadata } from 'next';
-import Link from 'next/link';
+import { cache } from 'react';
+import { BackLink } from '@/components/back-link';
 import { ElementChart } from '@/components/charts/element-chart';
-import { CopyButton } from '@/components/copy-button';
-import {
-  AreaChip,
-  elementName,
-  FRICTION_META,
-  FrictionIcon,
-  KindIcon,
-} from '@/components/element-meta';
+import { ElementHeader } from '@/components/element-header';
+import { AreaChip, elementName, FRICTION_META, FrictionIcon } from '@/components/element-meta';
 import { ListCard, ListRow } from '@/components/list-card';
-import { Stat } from '@/components/metrics';
-import { PageHeader } from '@/components/page-header';
+import { StatStrip } from '@/components/metrics';
 import { PersonName } from '@/components/person';
 import { RangePicker } from '@/components/shell/range-picker';
+import { Ago } from '@/components/time';
 import { Badge } from '@/components/ui/badge';
 import { apiFetch } from '@/lib/api';
-import { formatCompact, formatPercent, formatRelative } from '@/lib/format';
+import { formatCompact, formatPercent } from '@/lib/format';
 import { getInsights } from '@/lib/insights';
 import type { ProjectPageProps } from '@/lib/params';
-import { parseRange } from '@/lib/range';
+import { getProjectContext } from '@/lib/project';
+import { parseRange, rangeQuery } from '@/lib/range';
 
-export const metadata: Metadata = { title: 'Feature' };
+type Props = ProjectPageProps<{ elementId: string }>;
 
-export default async function ElementPage({
-  params,
-  searchParams,
-}: ProjectPageProps<{ elementId: string }>) {
-  const [{ projectId, elementId }, sp] = await Promise.all([params, searchParams]);
+const getElement = cache((projectId: number, elementId: string, range: Range) =>
+  apiFetch<ElementDetailResponse>(
+    `/api/projects/${projectId}/elements/${encodeURIComponent(elementId)}`,
+    { query: { range } satisfies RangeQuery },
+  ),
+);
+
+export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
+  const [{ projectId }, { elementId }, sp] = await Promise.all([
+    getProjectContext(params),
+    params,
+    searchParams,
+  ]);
+  const data = await getElement(projectId, elementId, parseRange(sp.range));
+  return { title: elementName(data.element) };
+}
+
+export default async function ElementPage({ params, searchParams }: Props) {
+  const [{ projectId, base }, { elementId }, sp] = await Promise.all([
+    getProjectContext(params),
+    params,
+    searchParams,
+  ]);
   const range = parseRange(sp.range);
-  const base = `/p/${projectId}`;
-  const rangeQs = range === '30d' ? '' : `?range=${range}`;
+  const rangeQs = rangeQuery(range);
 
   const [data, insights] = await Promise.all([
-    apiFetch<ElementDetailResponse>(
-      `/api/projects/${projectId}/elements/${encodeURIComponent(elementId)}`,
-      { query: { range } },
-    ),
+    getElement(projectId, elementId, range),
     getInsights(projectId),
   ]);
   const el = data.element;
@@ -48,24 +57,11 @@ export default async function ElementPage({
 
   return (
     <>
-      <Link
-        href={`${base}/features${rangeQs}`}
-        className="mb-3 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-      >
-        <ChevronLeft className="size-3.5" />
-        Features
-      </Link>
-      <PageHeader
-        title={
-          <span className="flex items-center gap-2.5">
-            <span className="grid size-7 shrink-0 place-items-center rounded-md border bg-card">
-              <KindIcon kind={el.kind} className="size-4" />
-            </span>
-            <span className="truncate">{elementName(el)}</span>
-          </span>
-        }
-        description={
-          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <BackLink href={`${base}/features${rangeQs}`}>Features</BackLink>
+      <ElementHeader
+        element={el}
+        badges={
+          <>
             <Badge variant="muted" className="capitalize">
               {el.kind}
             </Badge>
@@ -75,22 +71,14 @@ export default async function ElementPage({
                 {el.track}
               </Badge>
             )}
-            {el.source ? (
-              <span className="inline-flex min-w-0 items-center gap-1 font-mono text-xs">
-                {el.component && <span className="text-foreground">{el.component}</span>}
-                <span className="truncate">{el.source}</span>
-                <CopyButton value={el.source} label="Copy source path" />
-              </span>
-            ) : (
-              el.selector && <span className="truncate font-mono text-xs">{el.selector}</span>
-            )}
-          </span>
+          </>
         }
         actions={<RangePicker value={range} />}
       />
 
-      <section className="mb-5 grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-5">
-        {[
+      <StatStrip
+        className="sm:grid-cols-5"
+        stats={[
           { label: 'Clicks', value: formatCompact(el.clicks) },
           { label: 'People who clicked', value: formatCompact(el.people) },
           { label: 'People who saw it', value: formatCompact(el.viewers) },
@@ -103,12 +91,8 @@ export default async function ElementPage({
               </span>
             ),
           },
-        ].map((s) => (
-          <div key={s.label} className="bg-card px-4 py-3">
-            <Stat label={s.label} value={s.value} />
-          </div>
-        ))}
-      </section>
+        ]}
+      />
 
       <div className="grid gap-5 lg:grid-cols-3">
         <section className="rounded-lg border bg-card p-4 lg:col-span-2">
@@ -128,8 +112,12 @@ export default async function ElementPage({
                   </Detail>
                 </>
               )}
-              <Detail term="First seen">{formatRelative(el.firstSeen)}</Detail>
-              <Detail term="Last seen">{formatRelative(el.lastSeen)}</Detail>
+              <Detail term="First seen">
+                <Ago iso={el.firstSeen} />
+              </Detail>
+              <Detail term="Last seen">
+                <Ago iso={el.lastSeen} />
+              </Detail>
               {el.href && (
                 <Detail term="Links to" mono>
                   {el.href}
@@ -199,11 +187,7 @@ export default async function ElementPage({
             <ListRow
               key={`${f.sessionId}-${f.ts}-${f.type}`}
               href={`${base}/sessions/${encodeURIComponent(f.sessionId)}`}
-              value={
-                <span className="text-xs font-normal text-muted-foreground">
-                  {formatRelative(f.ts)}
-                </span>
-              }
+              value={<Ago iso={f.ts} className="text-xs font-normal text-muted-foreground" />}
             >
               <span className="flex items-center gap-2">
                 <FrictionIcon type={f.type} />

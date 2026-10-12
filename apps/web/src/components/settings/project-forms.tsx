@@ -1,6 +1,6 @@
 'use client';
 
-import type { Project } from '@clicklore/protocol/api';
+import type { Project, UpdateProjectRequest } from '@clicklore/protocol/api';
 import { Plus, RefreshCw, TriangleAlert, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -18,10 +18,11 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { ClientApiError, clientApi } from '@/lib/client-api';
+import { ApiRequestError } from '@/lib/api-error';
+import { clientApi } from '@/lib/client-api';
 
 function errorMessage(err: unknown, fallback: string): string {
-  return err instanceof ClientApiError ? err.message : fallback;
+  return err instanceof ApiRequestError ? err.message : fallback;
 }
 
 export function ProjectNameForm({ project }: { project: Project }) {
@@ -36,7 +37,7 @@ export function ProjectNameForm({ project }: { project: Project }) {
     try {
       await clientApi(`/api/projects/${project.id}`, {
         method: 'PATCH',
-        body: { name: name.trim() },
+        body: { name: name.trim() } satisfies UpdateProjectRequest,
       });
       toast.success('Project renamed');
       router.refresh();
@@ -143,7 +144,7 @@ export function OriginsEditor({ project }: { project: Project }) {
     try {
       await clientApi(`/api/projects/${project.id}`, {
         method: 'PATCH',
-        body: { allowedOrigins: origins },
+        body: { allowedOrigins: origins } satisfies UpdateProjectRequest,
       });
       toast.success('Allowed origins saved');
       router.refresh();

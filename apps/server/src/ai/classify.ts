@@ -1,11 +1,14 @@
+import { cyrb53 } from '@clicklore/protocol';
 import type { ElementIntent } from '@clicklore/protocol/api';
 import type { FastifyBaseLogger } from 'fastify';
-import { humanize } from '../assistant/voice';
 import { type ClickHouseClient, select } from '../clickhouse/client';
+import { Lru } from '../lib/lru';
 import { describe, loadDescriptors } from '../queries/element-lookup';
-import type { JsonSchema } from './fireworks';
 import type { InsightStore, NewInsight } from './insights';
+import { AiError, type JsonSchema } from './model';
 import type { AiService } from './service';
+import { completeJson } from './structured';
+import { humanize } from './voice';
 
 export const INTENTS: readonly ElementIntent[] = [
   'navigate',
@@ -25,6 +28,9 @@ const BATCH = 40;
 const MAX_BATCHES_PER_PROJECT = 3;
 const MAX_PROJECTS_PER_TICK = 20;
 const CANDIDATES = 2000;
+/** failed attempts per element before the classifier stops asking about it */
+const MAX_ATTEMPTS = 3;
+const IDLE_RECHECK_MS = 15 * 60_000;
 const AREA_MAX = 40;
 const NAME_MAX = 60;
 
@@ -67,14 +73,8 @@ export interface Candidate {
 }
 
 /** Turns the model's JSON into insights, dropping anything that doesn't map to a candidate. */
-export function parseClassification(json: string, candidates: Candidate[]): NewInsight[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(json);
-  } catch {
-    return [];
-  }
-  const items = (parsed as { items?: unknown })?.items;
+export function parseClassification(parsed: unknown, candidates: Candidate[]): NewInsight[] {
+  const items = (parsed as { items?: unknown } | null)?.items;
   if (!Array.isArray(items)) return [];
   const out = new Map<number, NewInsight>();
   for (const item of items) {
@@ -86,6 +86,7 @@ export function parseClassification(json: string, candidates: Candidate[]): NewI
     if (!cleanArea) continue;
     out.set(candidate.id, {
       elementId: candidate.id,
+      described: describedAs(candidate),
       area: cleanArea,
       name: humanize(name.trim() || candidate.label || cleanArea).slice(0, NAME_MAX),
       intent: INTENTS.includes(intent as ElementIntent) ? (intent as ElementIntent) : 'other',
@@ -123,11 +124,19 @@ export interface ClassifierDeps {
 /**
  * Background job: gives every element seen in active projects an AI feature area, name and
  * intent. Single-flight; bounded per tick so cost stays predictable; respects the AI budget.
+ * Elements the model fails on are retried a few times, then left alone until a restart, and
+ * projects with nothing left to classify are rechecked every 15 minutes rather than every tick.
  */
 export class ElementClassifier {
   private timer: ReturnType<typeof setInterval> | null = null;
   private running: Promise<void> | null = null;
   private readonly nudged = new Set<number>();
+  /** `project:element` -> failed attempts */
+  private readonly attempts = new Lru<string, number>(50_000);
+  /** project -> when it last had nothing to classify */
+  private readonly idleAt = new Map<number, number>();
+  /** last project handled, so busy servers rotate through all projects across ticks */
+  private cursor = 0;
 
   constructor(private readonly deps: ClassifierDeps) {}
 
@@ -161,56 +170,81 @@ export class ElementClassifier {
     return this.running;
   }
 
-  async runOnce(all: boolean): Promise<void> {
+  async runOnce(all: boolean, now = Date.now()): Promise<void> {
     try {
       const nudged = [...this.nudged];
       this.nudged.clear();
-      const active = all ? await this.activeProjects() : [];
+      const active = all
+        ? rotate(await this.activeProjects(), this.cursor).filter(
+            (id) => now - (this.idleAt.get(id) ?? 0) >= IDLE_RECHECK_MS,
+          )
+        : [];
       const projects = [...new Set([...nudged, ...active])].slice(0, MAX_PROJECTS_PER_TICK);
-      for (const projectId of projects) await this.classifyProject(projectId);
+      for (const projectId of projects) {
+        await this.classifyProject(projectId, now);
+        this.cursor = projectId;
+      }
     } catch (error) {
       this.deps.log.warn({ err: error }, 'element classification failed');
     }
   }
 
-  async classifyProject(projectId: number): Promise<number> {
+  async classifyProject(projectId: number, now = Date.now()): Promise<number> {
     const { ai, insights, log } = this.deps;
-    try {
-      await ai.assertWithinBudget(projectId);
-    } catch {
+    if (!(await ai.withinBudget(projectId))) return 0;
+    const done = await insights.classified(projectId);
+    const pending = (await this.candidates(projectId)).filter(
+      (c) =>
+        done.get(c.id) !== describedAs(c) &&
+        (this.attempts.get(`${projectId}:${c.id}`) ?? 0) < MAX_ATTEMPTS,
+    );
+    if (pending.length === 0) {
+      this.idleAt.set(projectId, now);
       return 0;
     }
-    const done = await insights.classifiedIds(projectId);
-    const pending = (await this.candidates(projectId)).filter((c) => !done.has(c.id));
+    this.idleAt.delete(projectId);
     let classified = 0;
     for (let b = 0; b < MAX_BATCHES_PER_PROJECT && b * BATCH < pending.length; b++) {
       const batch = pending.slice(b * BATCH, (b + 1) * BATCH);
+      let result: NewInsight[] = [];
       try {
         const areas = await insights.areaNames(projectId);
-        const { value } = await ai.complete(
+        const parsed = await completeJson(
+          ai,
           { projectId, purpose: 'classify' },
           {
-            messages: [
-              {
-                role: 'system',
-                content:
-                  'You classify UI elements of a web app into feature areas. Be consistent and concise.',
-              },
-              { role: 'user', content: classificationPrompt(batch, areas) },
-            ],
+            system:
+              'You classify UI elements of a web app into feature areas. Be consistent and concise.',
+            user: classificationPrompt(batch, areas),
             schema: { name: 'element_classification', schema: CLASSIFY_SCHEMA },
             maxTokens: 3000,
             temperature: 0.1,
             affinity: `classify-${projectId}`,
           },
         );
-        const result = parseClassification(value.content, batch);
+        result = parseClassification(parsed, batch);
         await insights.upsert(projectId, ai.model ?? 'unknown', result);
         classified += result.length;
       } catch (error) {
         log.warn({ err: error, projectId }, 'element classification batch failed');
-        break;
+        // Outages and the budget say nothing about these elements; unusable output does.
+        const unusable =
+          error instanceof AiError && (error.code === 'truncated' || error.code === 'bad_response');
+        if (!unusable) break;
       }
+      const ok = new Set(result.map((r) => r.elementId));
+      const missed = batch.filter((c) => !ok.has(c.id));
+      for (const c of missed) {
+        const key = `${projectId}:${c.id}`;
+        this.attempts.set(key, (this.attempts.get(key) ?? 0) + 1);
+      }
+      if (missed.length > 0) {
+        log.info(
+          { projectId, missed: missed.length, batch: batch.length },
+          'elements left unclassified',
+        );
+      }
+      if (result.length === 0) break;
     }
     if (classified > 0) log.info({ projectId, classified }, 'classified elements');
     return classified;
@@ -219,7 +253,7 @@ export class ElementClassifier {
   private async activeProjects(): Promise<number[]> {
     const rows = await select<{ project_id: number }>(
       this.deps.ch,
-      'SELECT DISTINCT project_id FROM project_daily WHERE day >= today() - 1',
+      'SELECT DISTINCT project_id FROM project_daily WHERE day >= today() - 1 ORDER BY project_id',
       {},
     );
     return rows.map((r) => r.project_id);
@@ -256,4 +290,20 @@ export class ElementClassifier {
         };
       });
   }
+}
+
+/**
+ * What an element looked like when it was classified. Ids from `data-track` and annotations
+ * survive label changes, so a new label (or kind, component, file) means it is classified again.
+ * The line number is left out: moving code doesn't change what a control does.
+ */
+export function describedAs(c: Candidate): string {
+  const file = (c.source ?? '').replace(/:\d+$/, '');
+  return cyrb53(`${c.kind}|${c.label ?? ''}|${c.component ?? ''}|${file}`).toString(36);
+}
+
+/** The ids after `cursor` first, then the rest: fair turns when there are more than fit a tick. */
+export function rotate(ids: number[], cursor: number): number[] {
+  const at = ids.findIndex((id) => id > cursor);
+  return at <= 0 ? ids : [...ids.slice(at), ...ids.slice(0, at)];
 }

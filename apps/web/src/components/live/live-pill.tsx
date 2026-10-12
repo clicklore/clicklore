@@ -1,6 +1,6 @@
 'use client';
 
-import type { LivePresence } from '@clicklore/protocol/api';
+import type { LivePresenceResponse } from '@clicklore/protocol/api';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { clientApi } from '@/lib/client-api';
@@ -15,9 +15,9 @@ export function LivePill({ projectId }: { projectId: number }) {
   useEffect(() => {
     let cancelled = false;
     const load = () =>
-      clientApi<{ presence: LivePresence[] }>(`/api/projects/${projectId}/live/presence`)
+      clientApi<LivePresenceResponse>(`/api/projects/${projectId}/live/presence`)
         .then((r) => {
-          if (!cancelled) setActive(r.presence.length);
+          if (!cancelled) setActive(r.total);
         })
         .catch(() => undefined);
     void load();

@@ -1,12 +1,14 @@
 'use client';
 
+import type { LoginRequest, SignupRequest } from '@clicklore/protocol/api';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { ClientApiError, clientApi } from '@/lib/client-api';
+import { ApiRequestError } from '@/lib/api-error';
+import { clientApi } from '@/lib/client-api';
 
 type Mode = 'login' | 'signup';
 
@@ -23,7 +25,14 @@ const copy: Record<Mode, { title: string; subtitle: string; cta: string }> = {
   },
 };
 
-export function AuthForm({ mode }: { mode: Mode }) {
+export function AuthForm({
+  mode,
+  next,
+}: {
+  mode: Mode;
+  /** where to go after signing in: a same-origin path, already validated by the page */
+  next: string | null;
+}) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -31,20 +40,22 @@ export function AuthForm({ mode }: { mode: Mode }) {
   async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const body = {
+    const login: LoginRequest = {
       email: String(form.get('email') ?? '').trim(),
       password: String(form.get('password') ?? ''),
-      ...(mode === 'signup' ? { name: String(form.get('name') ?? '').trim() } : {}),
     };
+    const body: LoginRequest | SignupRequest =
+      mode === 'signup' ? { ...login, name: String(form.get('name') ?? '').trim() } : login;
     setPending(true);
     setError(null);
     try {
-      await clientApi(`/api/auth/${mode}`, { body });
-      router.replace('/');
+      // A wrong password is a 401 too: show it here instead of redirecting to /login.
+      await clientApi(`/api/auth/${mode}`, { body, redirectOnUnauthorized: false });
+      router.replace(next ?? '/');
       router.refresh();
     } catch (err) {
       setError(
-        err instanceof ClientApiError && err.status < 500
+        err instanceof ApiRequestError && err.status < 500
           ? err.message
           : 'Clicklore is not reachable right now. Try again in a moment.',
       );
@@ -91,14 +102,20 @@ export function AuthForm({ mode }: { mode: Mode }) {
         {mode === 'login' ? (
           <>
             New to Clicklore?{' '}
-            <Link href="/signup" className="font-medium text-foreground hover:underline">
+            <Link
+              href={withNext('/signup', next)}
+              className="font-medium text-foreground hover:underline"
+            >
               Create an account
             </Link>
           </>
         ) : (
           <>
             Already have an account?{' '}
-            <Link href="/login" className="font-medium text-foreground hover:underline">
+            <Link
+              href={withNext('/login', next)}
+              className="font-medium text-foreground hover:underline"
+            >
               Sign in
             </Link>
           </>
@@ -106,6 +123,10 @@ export function AuthForm({ mode }: { mode: Mode }) {
       </p>
     </div>
   );
+}
+
+function withNext(href: string, next: string | null): string {
+  return next ? `${href}?next=${encodeURIComponent(next)}` : href;
 }
 
 function Field({

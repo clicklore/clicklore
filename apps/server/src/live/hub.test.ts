@@ -48,7 +48,7 @@ function batch(...events: EventRow[]): NormalizedBatch {
 function fakeSource(history: LiveEvent[] = [], presence: LivePresence[] = []) {
   const source = {
     recent: vi.fn(async () => history),
-    presence: vi.fn(async () => presence),
+    presence: vi.fn(async () => ({ presence, total: presence.length })),
     toLiveEvents: vi.fn(async (_projectId: number, rows: LiveRow[]) =>
       rows.flatMap((r) => toLiveEvent(r, null, null) ?? []),
     ),
@@ -85,7 +85,7 @@ describe('LiveHub', () => {
     const hub = new LiveHub(source, null, { now: () => clock });
     const c = collector();
     const sub = await hub.subscribe(PROJECT, 'u1', c.sink);
-    expect(sub.snapshot).toEqual({ events: [], presence: [] });
+    expect(sub.snapshot).toEqual({ events: [], presence: [], presenceTotal: 0 });
     sub.start();
 
     hub.publish(batch(row('pageview', { element_id: 0 }), row('impressions'), row('click')));
@@ -170,6 +170,53 @@ describe('LiveHub', () => {
     expect(later?.event === 'presence' && later.data.presence.map((p) => p.sessionId)).toEqual([
       '0192e4c0-0000-7000-8000-000000000001',
     ]);
+    expect(later?.event === 'presence' && later.data.total).toBe(1);
+    hub.close();
+  });
+
+  it('caps tracked sessions, lists the most recent ones and reports the total', async () => {
+    const hub = new LiveHub(fakeSource(), null, {
+      now: () => clock,
+      maxPresence: 5,
+      presenceLimit: 3,
+    });
+    const c = collector();
+    const sub = await hub.subscribe(PROJECT, 'u1', c.sink);
+    sub.start();
+    const session = (n: number) => `0192e4c0-0000-7000-8000-00000000000${n}`;
+    for (let n = 1; n <= 7; n++) {
+      hub.publish(batch(row('click', { session_id: session(n), ts: msToChTime(clock + n) })));
+    }
+    await tick();
+    const last = c.presence();
+    expect(last?.event === 'presence' && last.data.presence.map((p) => p.sessionId)).toEqual([
+      session(7),
+      session(6),
+      session(5),
+    ]);
+    // sessions 1 and 2 were the least recently active beyond the cap of 5
+    expect(last?.event === 'presence' && last.data.total).toBe(5);
+    expect((await hub.presence(PROJECT)).total).toBe(5);
+    hub.close();
+  });
+
+  it('sends presence at most once per interval', async () => {
+    const hub = new LiveHub(fakeSource(), null, { now: () => Date.now() });
+    const c = collector();
+    const sub = await hub.subscribe(PROJECT, 'u1', c.sink);
+    sub.start();
+    for (let i = 0; i < 4; i++) {
+      hub.publish(batch(row('click', { label: `click ${i}`, ts: msToChTime(Date.now()) })));
+      await tick(250);
+    }
+    expect(c.messages.filter((m) => m.event === 'events')).toHaveLength(4);
+    expect(c.messages.filter((m) => m.event === 'presence')).toHaveLength(1);
+    await tick(1000);
+    const presence = c.messages.filter((m) => m.event === 'presence');
+    expect(presence).toHaveLength(2);
+    expect(presence[1]?.event === 'presence' && presence[1].data.presence[0]?.lastAction).toBe(
+      'clicked click 3',
+    );
     hub.close();
   });
 

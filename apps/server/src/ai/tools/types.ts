@@ -1,9 +1,13 @@
-import type { ClickHouseClient } from '../../clickhouse/client';
+import type { FastifyBaseLogger } from 'fastify';
+import type { ClickHouseClient, SelectOptions } from '../../clickhouse/client';
 import type { Schema } from '../repair';
 
 /** What every tool runs with. The project id comes from the authorised request, never the model. */
 export interface ToolContext {
   ch: ClickHouseClient;
+  /** options for the tools' own queries: a tighter time limit and the question's abort signal */
+  query: SelectOptions;
+  log: FastifyBaseLogger;
   projectId: number;
   /** ms epoch; fixed per question so all tools see the same "now" */
   now: number;

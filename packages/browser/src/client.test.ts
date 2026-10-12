@@ -1,0 +1,406 @@
+import { type Batch, type ElementDef, LIMITS, type WireEvent } from '@clicklore/protocol';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client } from './client';
+import type { ClickloreConfig } from './config';
+import type { Transport } from './transport';
+
+/** IntersectionObserver whose visibility changes the test decides. */
+class FakeIntersectionObserver {
+  static all: FakeIntersectionObserver[] = [];
+  readonly observed = new Set<Element>();
+  private records: IntersectionObserverEntry[] = [];
+
+  constructor(private readonly callback: IntersectionObserverCallback) {
+    FakeIntersectionObserver.all.push(this);
+  }
+  observe(el: Element) {
+    this.observed.add(el);
+  }
+  unobserve(el: Element) {
+    this.observed.delete(el);
+  }
+  disconnect() {
+    this.observed.clear();
+  }
+  takeRecords() {
+    return this.records.splice(0);
+  }
+
+  private static entry(target: Element) {
+    return { target, isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry;
+  }
+  /** The element scrolls into view and the observer reports it. */
+  static show(el: Element) {
+    for (const io of FakeIntersectionObserver.all) {
+      if (io.observed.has(el)) io.callback([FakeIntersectionObserver.entry(el)], io as never);
+    }
+  }
+  /** The element scrolls into view, but the observer has not reported it yet. */
+  static queue(el: Element) {
+    for (const io of FakeIntersectionObserver.all) {
+      if (io.observed.has(el)) io.records.push(FakeIntersectionObserver.entry(el));
+    }
+  }
+}
+
+const clients: Client[] = [];
+
+function setup(config: Partial<ClickloreConfig> = {}, beaconAccepted = true) {
+  const sent: Batch[] = [];
+  const beacons: Batch[] = [];
+  const transport: Transport = {
+    send: async (batch) => {
+      sent.push(batch);
+      return { result: 'ok', live: false };
+    },
+    beacon: (batch) => {
+      beacons.push(batch);
+      return beaconAccepted;
+    },
+  };
+  const client = new Client(
+    { projectKey: 'cl_test', host: 'https://ingest.test', ...config },
+    transport,
+  );
+  clients.push(client);
+  const batches = () => [...sent, ...beacons];
+  const events = () => batches().flatMap((b) => b.e);
+  return {
+    client,
+    sent,
+    beacons,
+    events,
+    types: () => events().map((e) => e.t),
+    of: <T extends WireEvent['t']>(t: T) =>
+      events().filter((e): e is Extract<WireEvent, { t: T }> => e.t === t),
+    /** element id by its label, from the definitions sent so far */
+    id: (label: string) =>
+      batches()
+        .flatMap((b) => b.el ?? [])
+        .find((d: ElementDef) => d.l === label)?.id,
+  };
+}
+
+function click(el: Element) {
+  const event = new MouseEvent('click', { bubbles: true, composed: true });
+  Object.defineProperty(event, 'isTrusted', { value: true });
+  el.dispatchEvent(event);
+}
+
+function input(el: Element) {
+  const event = new Event('input', { bubbles: true });
+  Object.defineProperty(event, 'isTrusted', { value: true });
+  el.dispatchEvent(event);
+}
+
+function setVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+function q(selector: string): Element {
+  const el = document.querySelector(selector);
+  if (!el) throw new Error(`missing ${selector}`);
+  return el;
+}
+
+function storedKeys(): string[] {
+  const keys: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i)!);
+  return keys.sort();
+}
+
+const originalFetch = window.fetch;
+
+beforeEach(() => {
+  localStorage.clear();
+  document.body.innerHTML = '';
+  history.replaceState(null, '', '/');
+  FakeIntersectionObserver.all = [];
+  vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'requestAnimationFrame'] });
+});
+
+afterEach(() => {
+  for (const c of clients.splice(0)) c.stop();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  window.fetch = originalFetch;
+  delete (document as { visibilityState?: unknown }).visibilityState;
+  delete (document as { prerendering?: unknown }).prerendering;
+});
+
+describe('consent and opt-out', () => {
+  it('sends and stores nothing before consent, then everything once opted in', () => {
+    const h = setup({ requireConsent: true });
+    h.client.start();
+    h.client.identify('u1', { plan: 'pro' });
+    h.client.group('org', 'acme');
+    h.client.track('too-early');
+    h.client.flush('normal');
+    vi.advanceTimersByTime(10_000);
+    expect(h.sent).toEqual([]);
+    expect(storedKeys()).toEqual([]);
+    expect(h.client.currentSessionId).toBeNull();
+
+    h.client.optIn();
+    h.client.flush('normal');
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]).toMatchObject({ u: 'u1', ut: { plan: 'pro' }, g: { org: 'acme' } });
+    expect(h.types()).toEqual(['ss', 'pv']);
+    expect(storedKeys()).toEqual(['cl_a', 'cl_c', 'cl_g', 'cl_s', 'cl_u']);
+    expect(h.client.currentSessionId).toBe(h.sent[0]!.s);
+  });
+
+  it('drops everything on opt-out: no page end, no final flush, no ids or retries left', () => {
+    document.body.innerHTML = '<button id="b">Save</button>';
+    const h = setup();
+    h.client.identify('u1', { plan: 'pro' });
+    h.client.group('org', 'acme');
+    h.client.start();
+    click(q('#b'));
+    localStorage.setItem('cl_q', JSON.stringify([{ batch: { e: [] }, attempts: 1 }]));
+    h.client.optOut();
+    vi.runAllTimers();
+    expect(h.sent).toEqual([]);
+    expect(h.beacons).toEqual([]);
+    expect(storedKeys()).toEqual(['cl_c']);
+
+    h.client.track('after');
+    h.client.identify('u2', { plan: 'team' });
+    h.client.flush('normal');
+    window.dispatchEvent(new Event('pagehide'));
+    expect(h.sent).toEqual([]);
+    expect(h.beacons).toEqual([]);
+    expect(storedKeys()).toEqual(['cl_c']);
+  });
+
+  it('stays opted out on the next page load', () => {
+    setup().client.optOut();
+    const h = setup();
+    h.client.start();
+    h.client.flush('normal');
+    expect(h.sent).toEqual([]);
+  });
+
+  it('ignores corrupt storage instead of failing to start', () => {
+    localStorage.setItem('cl_g', '{broken');
+    localStorage.setItem('cl_q', '{"e":1}');
+    localStorage.setItem('cl_a', 'not-a-uuid');
+    const h = setup();
+    expect(() => h.client.start()).not.toThrow();
+    h.client.flush('normal');
+    expect(h.sent[0]!.g).toBeUndefined();
+    expect(h.sent[0]!.a).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});
+
+describe('element identity', () => {
+  it('re-describes a reused DOM node when its annotation, track name or label changes', () => {
+    document.body.innerHTML = '<button id="b" data-cl="*Form src/Form.tsx:10">Save</button>';
+    const h = setup();
+    h.client.start();
+    const b = q('#b');
+    click(b);
+    // `cond ? <button data-cl="… :10">Save</button> : <button data-cl="… :14">Edit</button>`
+    b.setAttribute('data-cl', '*Form src/Form.tsx:14');
+    b.textContent = 'Edit';
+    click(b);
+    b.removeAttribute('data-cl');
+    b.setAttribute('data-track', 'export');
+    click(b);
+    // fallback identities include the label
+    b.removeAttribute('data-track');
+    click(b);
+    b.textContent = 'Saved';
+    click(b);
+    h.client.flush('normal');
+    const ids = h.of('ck').map((e) => e.el);
+    expect(new Set(ids).size).toBe(5);
+    expect(h.sent.flatMap((s) => s.el ?? []).map((d) => d.id)).toEqual(ids);
+  });
+
+  it('never labels a contenteditable field by what was typed into it', () => {
+    document.body.innerHTML =
+      '<div id="ed" contenteditable="true" data-cl="*Editor src/Editor.tsx:3">Dear Jane</div>';
+    const h = setup();
+    h.client.start();
+    input(q('#ed'));
+    h.client.flush('normal');
+    expect(h.of('fi')).toHaveLength(1);
+    expect(h.of('fi')[0]!.lb).toBeUndefined();
+    expect(h.sent[0]!.el).toEqual([expect.not.objectContaining({ l: expect.anything() })]);
+  });
+
+  it('gives elements seen before a late route template the same id as later clicks', () => {
+    history.replaceState(null, '', '/projects/123');
+    document.body.innerHTML = '<main><button id="b">Archive</button></main>';
+    const h = setup();
+    h.client.start();
+    FakeIntersectionObserver.show(q('#b'));
+    h.client.setRoute('/projects/[id]');
+    click(q('#b'));
+    window.dispatchEvent(new Event('pagehide'));
+    const [click1] = h.of('ck');
+    expect(h.of('im').flatMap((e) => e.els)).toEqual([click1!.el]);
+    expect(h.of('pv')[0]!.p).toBe('/projects/[id]');
+  });
+});
+
+describe('page end and hidden tabs', () => {
+  it('reports impressions and flushes when the tab is hidden, each element once per page view', () => {
+    document.body.innerHTML = '<button id="a">Alpha</button><button id="b">Beta</button>';
+    const h = setup();
+    h.client.start();
+    FakeIntersectionObserver.show(q('#a'));
+    // seen but not yet delivered by the observer when the tab goes away
+    FakeIntersectionObserver.queue(q('#b'));
+    setVisibility('hidden');
+    expect(h.beacons).toHaveLength(1);
+    expect(h.beacons[0]!.e.map((e) => e.t)).toEqual(['ss', 'pv', 'im']);
+    setVisibility('visible');
+    FakeIntersectionObserver.show(q('#a'));
+    window.dispatchEvent(new Event('pagehide'));
+    const ims = h.of('im').map((e) => e.els);
+    expect(ims).toEqual([[h.id('Alpha'), h.id('Beta')]]);
+    expect(h.types()).toContain('pl');
+  });
+
+  it('keeps a batch for a retry when the browser refuses the beacon', async () => {
+    const first = setup({}, false);
+    first.client.start();
+    setVisibility('hidden');
+    const refused = first.beacons[0]!;
+    expect(JSON.parse(localStorage.getItem('cl_q')!)).toEqual([{ batch: refused, attempts: 0 }]);
+    first.client.stop();
+
+    // next page load
+    const next = setup();
+    next.client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next.sent.map((b) => b.i)).toContain(refused.i);
+    expect(localStorage.getItem('cl_q')).toBeNull();
+  });
+
+  it('starts prerendered pages only when they are shown', () => {
+    Object.defineProperty(document, 'prerendering', { configurable: true, value: true });
+    const h = setup();
+    h.client.start();
+    h.client.flush('normal');
+    expect(h.sent).toEqual([]);
+    Object.defineProperty(document, 'prerendering', { configurable: true, value: false });
+    document.dispatchEvent(new Event('prerenderingchange'));
+    h.client.flush('normal');
+    expect(h.types()).toEqual(['ss', 'pv']);
+  });
+});
+
+describe('click attribution', () => {
+  it('attributes a failed request to the click that started it, even after another click', async () => {
+    let respond!: (res: Response) => void;
+    window.fetch = vi.fn(() => new Promise<Response>((resolve) => (respond = resolve)));
+    document.body.innerHTML = '<button id="save">Save</button><button id="other">Other</button>';
+    const h = setup();
+    h.client.start();
+    click(q('#save'));
+    const request = window.fetch('/api/items/42', { method: 'POST' });
+    vi.advanceTimersByTime(300);
+    click(q('#other'));
+    respond(new Response(null, { status: 500 }));
+    await request;
+    h.client.flush('normal');
+    expect(h.of('fa')).toEqual([
+      expect.objectContaining({ el: h.id('Save'), st: 500, m: 'POST /api/items/:id' }),
+    ]);
+  });
+
+  it('does not count requests the app aborted, whatever error they reject with', async () => {
+    window.fetch = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
+    document.body.innerHTML = '<button id="b">Search</button>';
+    const h = setup();
+    h.client.start();
+    click(q('#b'));
+    const controller = new AbortController();
+    controller.abort();
+    await expect(window.fetch('/api/search', { signal: controller.signal })).rejects.toThrow();
+    await expect(window.fetch('/api/search')).rejects.toThrow();
+    h.client.flush('normal');
+    expect(h.of('fa')).toEqual([expect.objectContaining({ st: 0, m: 'GET /api/search' })]);
+  });
+
+  it('counts an error_click for every click that breaks, the error itself once per page', () => {
+    document.body.innerHTML = '<button id="b">Pay</button>';
+    const h = setup();
+    h.client.start();
+    const boom = () =>
+      window.dispatchEvent(new ErrorEvent('error', { message: 'boom', error: new Error('boom') }));
+    click(q('#b'));
+    boom();
+    boom();
+    vi.advanceTimersByTime(2000);
+    click(q('#b'));
+    boom();
+    h.client.flush('normal');
+    expect(h.of('er')).toHaveLength(1);
+    expect(h.of('ec')).toEqual([
+      expect.objectContaining({ el: h.id('Pay'), m: 'Error: boom' }),
+      expect.objectContaining({ el: h.id('Pay'), m: 'Error: boom' }),
+    ]);
+  });
+});
+
+describe('batches and sessions', () => {
+  it('never sends more element definitions in one batch than the server accepts', () => {
+    const n = LIMITS.maxElementDefsPerBatch + 100;
+    document.body.innerHTML = Array.from(
+      { length: n },
+      (_, i) => `<button data-track="b${i}">B</button>`,
+    ).join('');
+    const h = setup();
+    h.client.start();
+    for (const b of document.querySelectorAll('button')) click(b);
+    h.client.flush('normal');
+    const sizes = h.sent.map((b) => b.el?.length ?? 0);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(LIMITS.maxElementDefsPerBatch);
+    expect(sizes.reduce((a, b) => a + b, 0)).toBe(n);
+  });
+
+  it('opens a session that starts mid-page with the page it starts on', () => {
+    document.body.innerHTML = '<button id="b">Save</button>';
+    const h = setup({ sessionTimeoutMs: 60_000 });
+    h.client.start();
+    h.client.flush('normal');
+    vi.advanceTimersByTime(61_000);
+    click(q('#b'));
+    h.client.flush('normal');
+    const [first, second] = h.sent;
+    expect(second!.s).not.toBe(first!.s);
+    expect(second!.e.map((e) => e.t)).toEqual(['ss', 'pv', 'ck']);
+    expect(second!.e[1]).toMatchObject({ t: 'pv', pa: '/' });
+  });
+
+  it('keeps the end of a page left idle in its own session (closing it is not a new visit)', () => {
+    const h = setup({ sessionTimeoutMs: 60_000 });
+    h.client.start();
+    vi.advanceTimersByTime(61_000);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(new Set(h.sent.concat(h.beacons).map((b) => b.s)).size).toBe(1);
+    expect(h.types()).toEqual(['ss', 'pv', 'pl']);
+  });
+
+  it('starts a new visitor and session, on the current page, after reset()', () => {
+    const h = setup();
+    h.client.identify('u1');
+    h.client.start();
+    h.client.reset();
+    h.client.flush('normal');
+    const [before, after] = h.sent;
+    expect(before).toMatchObject({ u: 'u1' });
+    expect(after!.u).toBeUndefined();
+    expect(after!.a).not.toBe(before!.a);
+    expect(after!.s).not.toBe(before!.s);
+    expect(after!.e.map((e) => e.t)).toEqual(['ss', 'pv']);
+    expect(localStorage.getItem('cl_a')).toBe(after!.a);
+    expect(localStorage.getItem('cl_u')).toBeNull();
+  });
+});

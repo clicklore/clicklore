@@ -3,7 +3,7 @@ import { fieldValue, isSensitive } from './capture/values';
 
 function field<T extends Element>(markup: string): T {
   document.body.innerHTML = markup;
-  return document.body.firstElementChild as T;
+  return document.body.querySelector('input,textarea,select') as T;
 }
 
 describe('isSensitive', () => {
@@ -17,6 +17,9 @@ describe('isSensitive', () => {
       '<input aria-label="Security code">',
       '<input placeholder="API key">',
       '<input id="user-pin">',
+      // a "show password" toggle turned the field into a plain text input
+      '<label>Password <input type="text"></label>',
+      '<span id="l">Card verification</span><input aria-labelledby="l">',
     ]) {
       expect(isSensitive(field(markup)), markup).toBe(true);
     }
@@ -29,6 +32,7 @@ describe('isSensitive', () => {
       '<textarea name="feedback"></textarea>',
       '<select name="plan"></select>',
       '<input name="spinner">',
+      '<label>Project name <input type="text"></label>',
     ]) {
       expect(isSensitive(field(markup)), markup).toBe(false);
     }

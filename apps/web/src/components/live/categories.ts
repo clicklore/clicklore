@@ -31,7 +31,7 @@ export const CATEGORY_META: Readonly<Record<LiveCategory, CategoryMeta>> = {
   navigation: { label: 'Pages', icon: Compass, color: 'var(--chart-2)' },
   input: { label: 'Inputs', icon: TextCursorInput, color: 'var(--usage)' },
   friction: { label: 'Friction', icon: Flame, color: 'var(--friction)' },
-  error: { label: 'Errors', icon: Bug, color: 'oklch(0.55 0.17 12)' },
+  error: { label: 'Errors', icon: Bug, color: 'var(--friction-3)' },
   session: { label: 'Sessions', icon: UserRound, color: 'var(--chart-3)' },
 };
 

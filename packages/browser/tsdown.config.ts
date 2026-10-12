@@ -1,6 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'tsdown';
 
-const define = { __SDK_VERSION__: JSON.stringify(process.env.npm_package_version ?? '0.0.0') };
+// From package.json itself: `npm_package_version` is only set when the build runs as a script.
+const pkg = readFileSync(new URL('./package.json', import.meta.url), 'utf8');
+const { version } = JSON.parse(pkg) as { version: string };
+const define = { __SDK_VERSION__: JSON.stringify(version) };
 
 export default defineConfig([
   {

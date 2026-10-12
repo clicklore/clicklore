@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { isValidKeyFormat, type KeyLoader, ProjectKeyCache } from './project-keys';
 
 /** Loader answering from a key -> id map, recording which keys reached "Postgres". */
-function fakeLoader(keys: Record<string, number>) {
+function fakeLoader(keys: Record<string, number>, allowedOrigins: string[] = []) {
   const queried: string[] = [];
   const load: KeyLoader = async (key) => {
     queried.push(key);
     const id = keys[key];
-    return id === undefined ? null : { id, allowedOrigins: [] };
+    return id === undefined ? null : { id, allowedOrigins };
   };
   return { load, queried };
 }
@@ -80,5 +80,36 @@ describe('ProjectKeyCache', () => {
     cache.invalidateProject(1);
     await cache.resolve('cl_dev_playground');
     expect(queried).toHaveLength(3);
+  });
+
+  it('does not cache a failed load: concurrent callers share the error, the next call retries', async () => {
+    let calls = 0;
+    const load: KeyLoader = async () => {
+      calls++;
+      if (calls === 1) throw new Error('postgres down');
+      return { id: 1, allowedOrigins: [] };
+    };
+    const cache = new ProjectKeyCache(load);
+    const results = await Promise.allSettled([
+      cache.resolve('cl_dev_playground'),
+      cache.resolve('cl_dev_playground'),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+    expect(calls).toBe(1);
+    expect(cache.isCached('cl_dev_playground')).toBe(false);
+    expect((await cache.resolve('cl_dev_playground'))?.id).toBe(1);
+    expect(calls).toBe(2);
+  });
+
+  it('resolves projects whose stored origins include invalid entries', async () => {
+    const { load } = fakeLoader({ cl_dev_playground: 1 }, [
+      'http://localhost:99999',
+      'https://1.2.3.999',
+      'http://[1]',
+      'https://app.example.com',
+    ]);
+    const project = await new ProjectKeyCache(load).resolve('cl_dev_playground');
+    expect(project?.allowOrigin('https://app.example.com')).toBe(true);
+    expect(project?.allowOrigin('http://localhost:9999')).toBe(false);
   });
 });

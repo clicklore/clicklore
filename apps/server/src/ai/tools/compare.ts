@@ -57,6 +57,7 @@ export const comparePeriods = defineTool<Args>({
          ORDER BY n DESC
          LIMIT ${CANDIDATES}`,
         { project: ctx.projectId, ...windowParams(w), ...filters.params },
+        ctx.query,
       );
 
     const [now, before] = await Promise.all([run(current), run(previous)]);

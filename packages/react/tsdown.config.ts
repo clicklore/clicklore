@@ -1,12 +1,23 @@
 import { defineConfig } from 'tsdown';
 
-export default defineConfig({
-  entry: { index: 'src/index.ts', next: 'src/next.tsx' },
+const shared = {
   format: 'esm',
   platform: 'browser',
   target: 'es2022',
   dts: true,
-  // Every module touches the browser; shared chunks lose the source directive, so add it to all files.
-  banner: { js: "'use client';" },
-  external: ['react', 'react/jsx-runtime', 'next', /^next\//, '@clicklore/browser'],
-});
+} as const;
+
+export default defineConfig([
+  {
+    ...shared,
+    entry: { index: 'src/index.ts', next: 'src/next.tsx', 'react-router': 'src/react-router.tsx' },
+    // Every module touches the browser; shared chunks lose the source directive, so add it to all files.
+    banner: { js: "'use client';" },
+  },
+  {
+    ...shared,
+    // Pure helpers for server components and route handlers: no 'use client'.
+    entry: { route: 'src/route.ts' },
+    clean: false,
+  },
+]);

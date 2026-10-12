@@ -8,11 +8,12 @@ import { PageHeader } from '@/components/page-header';
 import { apiFetchOptional } from '@/lib/api';
 import { formatCompact } from '@/lib/format';
 import type { ProjectPageProps } from '@/lib/params';
+import { getProjectContext } from '@/lib/project';
 
 export const metadata: Metadata = { title: 'Ask AI' };
 
 export default async function AskPage({ params }: ProjectPageProps) {
-  const { projectId } = await params;
+  const { projectId } = await getProjectContext(params);
   const [status, threads] = await Promise.all([
     apiFetchOptional<AiStatusResponse>(`/api/projects/${projectId}/ai/status`),
     apiFetchOptional<AssistantThreadsResponse>(`/api/projects/${projectId}/assistant/threads`),
@@ -33,10 +34,10 @@ export default async function AskPage({ params }: ProjectPageProps) {
       />
       {status?.enabled ? (
         <Suspense>
-          <AskWorkspace projectId={Number(projectId)} initialThreads={threads?.threads ?? []} />
+          <AskWorkspace projectId={projectId} initialThreads={threads?.threads ?? []} />
         </Suspense>
       ) : (
-        <AiDisabled reachable={status !== null} />
+        <AiDisabled reachable={status !== null} model={status?.model ?? null} />
       )}
     </>
   );

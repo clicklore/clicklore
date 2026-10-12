@@ -110,3 +110,27 @@ export function Stat({
     </div>
   );
 }
+
+/** A row of stats in one bordered strip (detail pages). `className` sets the grid columns. */
+export function StatStrip({
+  stats,
+  className,
+}: {
+  stats: { label: string; value: React.ReactNode }[];
+  className?: string;
+}) {
+  return (
+    <section
+      className={cn(
+        'mb-5 grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border',
+        className,
+      )}
+    >
+      {stats.map((s) => (
+        <div key={s.label} className="bg-card px-4 py-3">
+          <Stat label={s.label} value={s.value} />
+        </div>
+      ))}
+    </section>
+  );
+}

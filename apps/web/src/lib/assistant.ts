@@ -1,9 +1,12 @@
 import type {
   AskRequest,
+  AskStreamMessage,
   AssistantMessage,
   AssistantThread,
   AssistantToolStep,
 } from '@clicklore/protocol/api';
+import { readApiError } from './api-error';
+import { redirectToLogin } from './client-api';
 import { readSse } from './sse';
 
 export interface AskHandlers {
@@ -24,8 +27,9 @@ export class AskError extends Error {
 }
 
 /**
- * Streams an assistant answer. The request goes through the `/stream` passthrough (rewrites can
- * buffer server-sent events). Resolves when the stream ends; throws AskError on failure.
+ * Streams an assistant answer. The request goes through the `/stream` passthrough (anything that
+ * buffers would hold server-sent events back). Resolves when the stream ends; throws AskError on
+ * failure.
  */
 export async function askAssistant(
   projectId: number,
@@ -42,37 +46,34 @@ export async function askAssistant(
   });
   const contentType = res.headers.get('content-type') ?? '';
   if (!res.ok || !contentType.includes('text/event-stream') || !res.body) {
-    const payload = (await res.json().catch(() => null)) as {
-      error?: { code?: string; message?: string };
-    } | null;
-    throw new AskError(
-      payload?.error?.code ?? `http_${res.status}`,
-      payload?.error?.message ??
-        (res.status >= 500
-          ? 'The assistant is not reachable right now.'
-          : `Request failed (${res.status})`),
+    if (res.status === 401) redirectToLogin();
+    const error = await readApiError(
+      res,
+      res.status >= 500 ? 'The assistant is not reachable right now.' : undefined,
     );
+    throw new AskError(error.code, error.message);
   }
 
   let finished = false;
   for await (const { event, data } of readSse(res.body)) {
-    const payload = JSON.parse(data) as Record<string, unknown>;
-    switch (event) {
+    // The server only sends the events in AskStreamMessage; anything else is ignored.
+    const message = { event, data: JSON.parse(data) } as AskStreamMessage;
+    switch (message.event) {
       case 'thread':
-        handlers.onThread(payload.thread as AssistantThread);
+        handlers.onThread(message.data.thread);
         break;
       case 'step':
-        handlers.onStep(payload.step as AssistantToolStep);
+        handlers.onStep(message.data.step);
         break;
       case 'delta':
-        handlers.onDelta(String(payload.text ?? ''));
+        handlers.onDelta(message.data.text);
         break;
       case 'done':
         finished = true;
-        handlers.onDone(payload.message as AssistantMessage);
+        handlers.onDone(message.data.message);
         break;
       case 'error':
-        throw new AskError(String(payload.code ?? 'error'), String(payload.message ?? 'Error'));
+        throw new AskError(message.data.code, message.data.message);
     }
   }
   if (!finished) throw new AskError('interrupted', 'The answer was interrupted. Try again.');

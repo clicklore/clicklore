@@ -20,6 +20,12 @@ export const EVENTS_RANGE =
 /** `sum(rage_click) AS f_rage_click, ...` over element_daily */
 export const FRICTION_SUMS = FRICTION_TYPES.map((t) => `sum(${t}) AS f_${t}`).join(',\n  ');
 
+/** `f_rage_click + f_dead_click + ...`: all friction, over the `FRICTION_SUMS` aliases */
+export const FRICTION_TOTAL = FRICTION_TYPES.map((t) => `f_${t}`).join(' + ');
+
+/** `sum(rage_click) + sum(dead_click) + ...`: all friction over element_daily, without aliases */
+export const FRICTION_SUM_TOTAL = FRICTION_TYPES.map((t) => `sum(${t})`).join(' + ');
+
 export type FrictionSumRow = { [K in FrictionType as `f_${K}`]: number };
 
 export function frictionCounts(row: FrictionSumRow): FrictionCounts {

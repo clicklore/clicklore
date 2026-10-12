@@ -98,7 +98,7 @@ export const clicks: Module = (ctx: Ctx) => {
     const ref = ctx.ref(target);
     const time = Date.now();
     ctx.emit({ t: 'ck', ...ref });
-    ctx.lastClick = { time, ref, errored: false, failures: 0 };
+    ctx.markClick(ref);
     rage.add(time, e.clientX, e.clientY, ref);
     if (canBeDead(target, e) && !watching.has(ref.el)) {
       const finish = ctx.activity.watch(DEAD_WINDOW_MS, (active) => {

@@ -24,7 +24,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       className={`${GeistSans.variable} ${GeistMono.variable}`}
     >
       <body className="min-h-dvh font-sans">
-        <Providers>{children}</Providers>
+        <Providers serverNow={Date.now()}>{children}</Providers>
       </body>
     </html>
   );
