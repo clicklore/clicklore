@@ -4,6 +4,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 
 const PREFIX = 'clicklore';
 const services = [
@@ -18,7 +19,13 @@ const services = [
       CLICKHOUSE_PASSWORD: 'clicklore',
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1',
     },
-    extra: ['--ulimit', 'nofile=262144:262144'],
+    extra: [
+      '--ulimit',
+      'nofile=262144:262144',
+      // The image logs at trace level by default; keep the console log quiet.
+      '-v',
+      `${fileURLToPath(new URL('./clickhouse/logger.xml', import.meta.url))}:/etc/clickhouse-server/config.d/logger.xml:ro`,
+    ],
     // Checked from the host: the image's first-run init server only listens inside the container,
     // so this only succeeds once the real server is up.
     ready: async () => {
@@ -76,6 +83,8 @@ async function up() {
       continue;
     }
     const args = ['run', '-d', '--name', s.name, '--restart', 'unless-stopped', '-v', s.volume];
+    // Cap Docker's json-file log so a chatty container cannot fill the disk.
+    args.push('--log-opt', 'max-size=50m', '--log-opt', 'max-file=3');
     for (const p of s.ports) args.push('-p', p);
     for (const [k, v] of Object.entries(s.env)) args.push('-e', `${k}=${v}`);
     args.push(...s.extra, s.image);
