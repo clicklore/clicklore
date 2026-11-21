@@ -6,32 +6,31 @@ the whole browser SDK (`track`, `identify`, `init`, `clicklore`, …), so apps i
 `@clicklore/vue` only and share one SDK instance.
 
 ```sh
-pnpm add @clicklore/vue
+npm install @clicklore/browser @clicklore/vue
 ```
 
-`@clicklore/browser` is a peer dependency; npm 7+ and pnpm install it automatically.
+`@clicklore/browser` is a peer dependency. Use the same version for both Clicklore packages.
+The Vue adapter requires Vue 3.3 or newer.
 
-Register the plugin in your application entry point:
+## Vue with Vite
+
+Register the plugin in `src/main.ts` with your public project key and the base URL of your
+Clicklore deployment:
 
 ```ts
 import { ClicklorePlugin } from '@clicklore/vue';
 import { createApp } from 'vue';
 import App from './App.vue';
-import { currentUser } from './auth';
-import router from './router';
 
-const key = 'cl_…';
-const host = 'https://ingest.example.com';
 const app = createApp(App);
-app.use(router);
-app.use(ClicklorePlugin, { projectKey: key, host, router, user: currentUser });
+app.use(ClicklorePlugin, { projectKey: 'cl_…', host: 'https://ingest.example.com' });
 app.mount('#app');
 ```
 
-The browser SDK calls the project key `projectKey`. Omit `router` when using Vue without Vue Router,
-or pass `trackRoutes: false` to leave routes to the SDK's heuristics. Plugin installation is a no-op
-during server rendering, and the router hook and user watcher are removed when the app unmounts
-(Vue 3.5+).
+If you already use Vue Router 4 or newer, call `app.use(router)` first and add `router` to the
+Clicklore options. Omit it or set `trackRoutes: false` to use the SDK's path heuristics.
+Vue Router is optional, including when TypeScript checks dependency declarations.
+The plugin skips SSR and removes its router hook and user watcher at unmount in Vue 3.5+.
 
 `user` takes a ref, computed or getter of `{ id, traits? } | null` and keeps the SDK in sync: a
 user is identified (again when traits change), `null` after a user calls `reset()` (logout), and
@@ -91,8 +90,32 @@ The transform annotates interactive elements with `data-cl` containing the SFC c
 source location and a structural signature. It needs Vue 3.4+. Pass
 `clickloreVue({ root: '/path/to/project' })` to choose the source path root.
 
-## Publishing
+## Nuxt
 
-In this workspace `exports` point at `src/*.ts` and dependencies use the `workspace:` protocol.
-The published exports live in `publishConfig`, which only pnpm applies, so publish with
-`pnpm publish -r` from the repository root (`prepack` builds `dist`), never `npm publish`.
+Create `app/plugins/clicklore.client.ts` in Nuxt 4, or `plugins/clicklore.client.ts` in Nuxt 3.
+Pass Nuxt's router if the app uses file-based routing. The `.client.ts` suffix loads the plugin
+in the browser.
+
+```ts
+import { ClicklorePlugin } from '@clicklore/vue';
+
+export default defineNuxtPlugin((nuxtApp) => {
+  nuxtApp.vueApp.use(ClicklorePlugin, {
+    projectKey: 'cl_…',
+    host: 'https://ingest.example.com',
+    router: useRouter(),
+  });
+});
+```
+
+## Capture, privacy and hosting
+
+The SDK captures page and session activity, interactions and impressions, form use, errors and
+failed actions, slow interactions, and copy signals. Field values are opt-in. Use `data-cl-mask`
+to suppress element labels and field values, and `data-cl-ignore` to skip element interactions.
+
+Add `requireConsent: true` to the plugin options to wait for consent and call `optIn()` or
+`optOut()` from your consent UI. Pass `sanitizeUrl` to redact app-specific segments from recorded
+page paths. Point `host` at your self-hosted base URL and allow its origin in CSP `connect-src`.
+The bundled SDK uses your app's normal `script-src` policy. See the
+[browser SDK configuration and privacy controls](https://github.com/Lisovate/clicklore/tree/main/packages/browser#configuration).

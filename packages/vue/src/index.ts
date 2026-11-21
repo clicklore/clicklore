@@ -17,10 +17,22 @@ import {
   toValue,
   watch,
 } from 'vue';
-import type { RouteLocationNormalizedLoaded, Router } from 'vue-router';
 
 // The whole SDK API, so apps import from one package and share one SDK instance.
 export * from '@clicklore/browser';
+
+interface RouteLike {
+  readonly path: string;
+  readonly matched: readonly { readonly path: string }[];
+}
+
+// Keep Vue Router optional in the published declarations.
+interface RouterLike {
+  readonly options: { readonly history: { readonly base: string } };
+  readonly currentRoute: { readonly value: RouteLike };
+  afterEach(guard: (to: RouteLike, from: unknown, failure?: unknown) => void): () => void;
+  isReady(): Promise<void>;
+}
 
 export interface ClickloreUser {
   id: string;
@@ -29,7 +41,7 @@ export interface ClickloreUser {
 
 export interface ClickloreVueOptions extends ClickloreConfig {
   /** Vue Router instance; successful navigations report templates such as `/projects/:id`. */
-  router?: Router;
+  router?: RouterLike;
   /** Report route templates from `router`. Default `true`. */
   trackRoutes?: boolean;
   /**
@@ -54,12 +66,12 @@ function isDev(): boolean {
 }
 
 /** Vue Router matched records already contain the full route template. */
-export function routeTemplate(route: RouteLocationNormalizedLoaded): string {
+export function routeTemplate(route: RouteLike): string {
   const path = route.matched.at(-1)?.path ?? route.path;
   return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
 }
 
-function trackRoutes(app: App, router: Router): void {
+function trackRoutes(app: App, router: RouterLike): void {
   // The SDK keys pages on `location.pathname`, which hash history never changes.
   if (router.options.history.base.includes('#')) {
     if (isDev()) {

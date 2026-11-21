@@ -11,10 +11,20 @@
     "directory": "packages/angular"
   },
   "homepage": "https://github.com/Lisovate/clicklore/tree/main/packages/angular#readme",
+  "bugs": {
+    "url": "https://github.com/Lisovate/clicklore/issues"
+  },
+  "keywords": [
+    "analytics",
+    "angular",
+    "click-tracking",
+    "product-analytics"
+  ],
   "exports": {
     ".": "./src/index.ts"
   },
   "publishConfig": {
+    "access": "public",
     "exports": {
       ".": {
         "types": "./dist/index.d.ts",
@@ -36,7 +46,7 @@
     "@angular/common": ">=19",
     "@angular/core": ">=19",
     "@angular/router": ">=19",
-    "@clicklore/browser": "^0.1.0"
+    "@clicklore/browser": "workspace:^"
   },
   "devDependencies": {
     "@angular/common": "22.2.2",

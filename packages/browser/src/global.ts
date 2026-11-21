@@ -6,7 +6,8 @@
  * Optional: `data-host` (defaults to the script's origin), `data-mask-all-text`,
  * `data-capture-input-values`, `data-require-consent`, `data-debug`.
  */
-import { init } from './index';
+import { type ClickloreApi, clicklore, init } from './index';
+import { safe } from './safe';
 
 export * from './index';
 
@@ -23,3 +24,8 @@ if (script && key) {
     debug: d.debug !== undefined,
   });
 }
+
+// The IIFE replaces the stub after this module finishes evaluating.
+type Stub = { clicklore?: { q?: Array<(api: ClickloreApi) => void> } };
+const queue = (window as Window & Stub).clicklore?.q;
+if (Array.isArray(queue)) for (const call of queue.splice(0)) safe(call)(clicklore);

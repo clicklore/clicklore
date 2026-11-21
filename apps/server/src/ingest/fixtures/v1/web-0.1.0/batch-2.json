@@ -1,0 +1,278 @@
+{
+  "v": 1,
+  "i": "1t46rsm1rd1tea",
+  "sdk": "web/0.1.0",
+  "at": 1791633602393,
+  "a": "81804cea-8be6-40fa-81c1-79eacdfea087",
+  "s": "01a125af-2e11-73ea-93da-449d3b4689c8",
+  "e": [
+    {
+      "t": "id",
+      "ts": 1791633600026,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "cu",
+      "n": "project-opened",
+      "pr": {
+        "entry": "settings",
+        "returning": true
+      },
+      "ts": 1791633600026,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "ck",
+      "el": "2e9hyhg4koy",
+      "ts": 1791633600070,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "er",
+      "m": "Error: Could not save project",
+      "src": "/projects/123456:24",
+      "ts": 1791633600071,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "ec",
+      "el": "2e9hyhg4koy",
+      "m": "Error: Could not save project",
+      "ts": 1791633600071,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "fa",
+      "el": "2e9hyhg4koy",
+      "st": 503,
+      "m": "PUT /api/projects/:id",
+      "ts": 1791633600083,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "ck",
+      "el": "1r9cvttn09a",
+      "ts": 1791633600177,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "ck",
+      "el": "1r9cvttn09a",
+      "ts": 1791633600299,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "ck",
+      "el": "1r9cvttn09a",
+      "ts": 1791633600420,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "dc",
+      "el": "1r9cvttn09a",
+      "ts": 1791633601177,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "rc",
+      "el": "1r9cvttn09a",
+      "n": 3,
+      "ts": 1791633601420,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "ck",
+      "el": "1mkmfv9ptdd",
+      "ts": 1791633601633,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "fe",
+      "el": "2etnozi1up8",
+      "ts": 1791633602242,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "fi",
+      "el": "2etnozi1up8",
+      "ts": 1791633602249,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "si",
+      "el": "1mkmfv9ptdd",
+      "d": 600,
+      "ts": 1791633602250,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "fv",
+      "el": "2etnozi1up8",
+      "v": "quarterly planning",
+      "ts": 1791633602284,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "ck",
+      "el": "brorotne7p",
+      "ts": 1791633602284,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "fs",
+      "el": "124y24ois84",
+      "ts": 1791633602284,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "cp",
+      "el": "1zlm3geh2ou",
+      "ts": 1791633602288,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "pl",
+      "d": 2263,
+      "sd": 100,
+      "ts": 1791633602289,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "im",
+      "els": [
+        "2e9hyhg4koy",
+        "1r9cvttn09a",
+        "1mkmfv9ptdd",
+        "111phgt5ww2",
+        "2etnozi1up8",
+        "124y24ois84",
+        "brorotne7p",
+        "1zlm3geh2ou"
+      ],
+      "ts": 1791633602289,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "fb",
+      "el": "111phgt5ww2",
+      "n": 1,
+      "lf": "2etnozi1up8",
+      "ts": 1791633602289,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "pv",
+      "pa": "/projects/:id/activity",
+      "ti": "Project settings",
+      "ts": 1791633602289,
+      "p": "/projects/:id/activity"
+    },
+    {
+      "t": "pl",
+      "d": 1,
+      "sd": 0,
+      "ts": 1791633602290,
+      "p": "/projects/:id/activity"
+    },
+    {
+      "t": "qb",
+      "d": 1,
+      "ts": 1791633602290,
+      "p": "/projects/:id/activity"
+    },
+    {
+      "t": "pv",
+      "pa": "/projects/:id",
+      "ti": "Project settings",
+      "ts": 1791633602290,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "pl",
+      "d": 103,
+      "sd": 100,
+      "ts": 1791633602393,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "im",
+      "els": [
+        "2e9hyhg4koy",
+        "1r9cvttn09a",
+        "1mkmfv9ptdd",
+        "111phgt5ww2",
+        "2etnozi1up8",
+        "124y24ois84",
+        "brorotne7p",
+        "1zlm3geh2ou"
+      ],
+      "ts": 1791633602393,
+      "p": "/projects/:id"
+    }
+  ],
+  "u": "fixture-user",
+  "g": {
+    "org": "studio"
+  },
+  "ut": {
+    "plan": "team",
+    "seats": 3
+  },
+  "el": [
+    {
+      "id": "2e9hyhg4koy",
+      "k": "button",
+      "tag": "button",
+      "l": "Save changes",
+      "c": "Project",
+      "s": "src/Project.tsx:24"
+    },
+    {
+      "id": "1r9cvttn09a",
+      "k": "button",
+      "tag": "button",
+      "l": "Retry export",
+      "tr": "retry-export"
+    },
+    {
+      "id": "1mkmfv9ptdd",
+      "k": "button",
+      "tag": "button",
+      "l": "Preview",
+      "tr": "preview"
+    },
+    {
+      "id": "111phgt5ww2",
+      "k": "form",
+      "tag": "form",
+      "tr": "search-form"
+    },
+    {
+      "id": "2etnozi1up8",
+      "k": "input",
+      "tag": "input",
+      "l": "Search notes",
+      "sel": "input#search"
+    },
+    {
+      "id": "124y24ois84",
+      "k": "form",
+      "tag": "form",
+      "l": "filter",
+      "tr": "filter-form"
+    },
+    {
+      "id": "brorotne7p",
+      "k": "button",
+      "tag": "button",
+      "l": "Apply filters",
+      "sel": "form#filter>button"
+    },
+    {
+      "id": "1zlm3geh2ou",
+      "k": "other",
+      "tag": "p",
+      "tr": "project-reference"
+    }
+  ]
+}
