@@ -1,6 +1,7 @@
 {
   "name": "@clicklore/protocol",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "description": "Wire protocol (SDK -> ingest) and dashboard API contract shared across Clicklore packages.",
   "type": "module",

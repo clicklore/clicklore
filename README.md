@@ -77,3 +77,10 @@ Component/source annotation: `withClicklore(nextConfig)` from `@clicklore/annota
 `packages/*` cover every option.
 
 See [docs/architecture.md](docs/architecture.md) for how capture, transport and storage work.
+
+## Licence
+
+The server, dashboard and everything else in this repository are licensed under the
+[GNU AGPL v3.0](LICENSE). The packages that run inside your app or build (`packages/browser`,
+`react`, `vue`, `angular`, `annotate` and `protocol`) are licensed under the MIT licence; each has
+its own `LICENSE` file. Installing the SDK does not place your application under the AGPL.

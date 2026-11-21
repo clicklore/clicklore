@@ -1,6 +1,7 @@
 {
   "name": "@clicklore/vue",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "Vue 3 plugin for Clicklore.",
   "type": "module",
   "sideEffects": false,
