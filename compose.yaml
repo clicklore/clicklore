@@ -65,6 +65,8 @@ services:
       AI_DAILY_TOKEN_LIMIT: ${AI_DAILY_TOKEN_LIMIT:-2000000}
       AI_WORKSPACE_DAILY_TOKEN_LIMIT: ${AI_WORKSPACE_DAILY_TOKEN_LIMIT:-5000000}
       AI_INSTANCE_DAILY_TOKEN_LIMIT: ${AI_INSTANCE_DAILY_TOKEN_LIMIT:-20000000}
+      RETENTION_DAYS: ${RETENTION_DAYS:-395}
+      ROLLUP_RETENTION_DAYS: ${ROLLUP_RETENTION_DAYS:-0}
     depends_on:
       clickhouse:
         condition: service_healthy
@@ -105,9 +107,10 @@ services:
       - clickhouse-data:/var/lib/clickhouse
       # Server settings kept in the repo (console log level, system-log TTLs, low-memory
       # profile for a small VPS). File names follow scripts/clickhouse/; keep this list in sync.
-      - ./scripts/clickhouse/logger.xml:/etc/clickhouse-server/config.d/logger.xml:ro
-      - ./scripts/clickhouse/system-log-ttl.xml:/etc/clickhouse-server/config.d/system-log-ttl.xml:ro
-      - ./scripts/clickhouse/low-memory.xml:/etc/clickhouse-server/config.d/low-memory.xml:ro
+      - ./scripts/clickhouse/config.d/logger.xml:/etc/clickhouse-server/config.d/logger.xml:ro
+      - ./scripts/clickhouse/config.d/system-logs.xml:/etc/clickhouse-server/config.d/system-logs.xml:ro
+      - ./scripts/clickhouse/config.d/low-resources.xml:/etc/clickhouse-server/config.d/low-resources.xml:ro
+      - ./scripts/clickhouse/users.d/low-resources.xml:/etc/clickhouse-server/users.d/low-resources.xml:ro
     healthcheck:
       # Against the container's own address, not localhost: on first start the image runs a
       # temporary init server on localhost only, which must not count as ready.

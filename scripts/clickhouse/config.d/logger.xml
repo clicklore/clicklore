@@ -1,0 +1,19 @@
+<!-- Mounted into config.d by scripts/infra.mjs.
+
+     The image's config.xml logs at trace level to /var/log/clickhouse-server/clickhouse-server.log,
+     rotated at 1000M x 10 files, inside the container's writable layer (not the data volume, so it
+     survives restarts and only goes away when the container is recreated). Measured on this image
+     under light dev load (2-3 ingest requests/s plus dashboard reads): that file grew by about
+     7 MB per minute.
+
+     It does not reach `docker logs`: without a TTY (infra.mjs runs `docker run -d`, no `-t`) and
+     without `logger.console`, ClickHouse writes nothing to stdout/stderr after startup. Over the same
+     4-minute run `docker logs clicklore-clickhouse` stayed at the 11 startup lines (691 bytes)
+     printed by the entrypoint and the config loader. -->
+<clickhouse>
+  <logger>
+    <level>warning</level>
+    <size>100M</size>
+    <count>3</count>
+  </logger>
+</clickhouse>

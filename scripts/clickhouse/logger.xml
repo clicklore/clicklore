@@ -1,7 +1,0 @@
-<!-- Mounted into config.d by scripts/infra.mjs. The image defaults to trace-level console logging,
-     which once filled a 14 TB Docker log on a dev machine. -->
-<clickhouse>
-  <logger>
-    <level>warning</level>
-  </logger>
-</clickhouse>

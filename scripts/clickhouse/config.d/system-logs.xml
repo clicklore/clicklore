@@ -1,0 +1,47 @@
+<!-- Mounted into config.d by scripts/infra.mjs.
+
+     The image's config.xml enables a dozen system log tables (system.trace_log, text_log, metric_log,
+     asynchronous_metric_log, part_log, ...) with no TTL: they live in the data volume and grow for as
+     long as the server runs, even when nothing uses Clicklore. Keep the two that help debugging,
+     for a week, and switch the rest off.
+
+     Turning a log off stops writes but does not drop a table that already exists in the volume, and
+     a kept log whose definition changed (the TTL here) is renamed to <name>_0 and started afresh.
+     On a volume from an older container, list them with
+       SELECT name FROM system.tables WHERE database = 'system' AND name LIKE '%log%'
+     and remove the leftovers with `DROP TABLE system.<name>` (or `pnpm infra:reset`, which deletes
+     all data). -->
+<clickhouse>
+  <!-- Kept: every query with its duration, error and resource use. -->
+  <query_log>
+    <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+  </query_log>
+  <!-- Kept: one row per error code and minute (small). -->
+  <error_log>
+    <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+  </error_log>
+
+  <!-- Off. The noisiest: metric_log and asynchronous_metric_log write a row every second, and
+       text_log copies the server log into a table at trace level. -->
+  <metric_log remove="1" />
+  <asynchronous_metric_log remove="1" />
+  <text_log remove="1" />
+  <trace_log remove="1" />
+  <query_metric_log remove="1" />
+  <query_thread_log remove="1" />
+  <query_views_log remove="1" />
+  <part_log remove="1" />
+  <processors_profile_log remove="1" />
+  <background_schedule_pool_log remove="1" />
+  <instrumentation_trace_log remove="1" />
+  <asynchronous_insert_log remove="1" />
+  <opentelemetry_span_log remove="1" />
+  <backup_log remove="1" />
+  <blob_storage_log remove="1" />
+  <s3queue_log remove="1" />
+  <iceberg_metadata_log remove="1" />
+  <delta_lake_metadata_log remove="1" />
+  <aggregated_zookeeper_log remove="1" />
+  <zookeeper_connection_log remove="1" />
+  <!-- crash_log stays as configured by the image: it is empty unless the server crashes. -->
+</clickhouse>

@@ -134,6 +134,8 @@ Compose sets these for you; they matter when running the server another way. Wit
 | `AI_DAILY_TOKEN_LIMIT` | `2000000` | Per project per UTC day. |
 | `AI_WORKSPACE_DAILY_TOKEN_LIMIT` | `5000000` | Per workspace per UTC day. |
 | `AI_INSTANCE_DAILY_TOKEN_LIMIT` | `20000000` | Whole instance per UTC day. |
+| `RETENTION_DAYS` | `395` | Days raw events, sessions and per-person rows are kept; `0` keeps them forever. Applied on every start. Whole months are dropped, so data can stay up to a month longer. |
+| `ROLLUP_RETENTION_DAYS` | `0` (forever) | Days aggregate totals are kept; must be at least `RETENTION_DAYS`. |
 
 `apps/server/.env.example` has the same list with comments.
 

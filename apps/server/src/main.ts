@@ -6,7 +6,7 @@ async function main(): Promise<void> {
   loadDotEnv();
   const config = loadConfig();
   const services = createServices(config);
-  await runMigrations(services.pg, services.ch);
+  await runMigrations(services.pg, services.ch, { retention: config.retention, log: console.log });
   const app = await buildApp(config, services, { backgroundJobs: true });
   for (const warning of config.warnings) app.log.warn(warning);
 

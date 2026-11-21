@@ -16,11 +16,13 @@ import { Writer } from './clickhouse/writer';
 import type { Config } from './config';
 import { createPostgres, type Postgres } from './db/client';
 import { registerErrorHandler } from './http/errors';
+import { registerRequestLog } from './http/request-log';
 import { endStreams } from './http/streams';
 import { ProjectKeyCache, postgresKeyLoader } from './ingest/project-keys';
 import { type IngestLimiters, ingestRoutes } from './ingest/routes';
 import { IngestService } from './ingest/service';
 import { inputRoutes } from './inputs/routes';
+import { errorKind, RepeatThrottle } from './lib/log-throttle';
 import { LiveDirectory } from './live/directory';
 import { LiveHub } from './live/hub';
 import { liveRoutes } from './live/routes';
@@ -77,26 +79,25 @@ export async function buildApp(
     // after 10 s (writer) and reads after 25 s (`select`).
     requestTimeout: 15_000,
   });
-  app.addHook('onResponse', async (request, reply) => {
-    const level = reply.statusCode >= 500 ? 'warn' : reply.statusCode >= 400 ? 'info' : 'debug';
-    request.log[level](
-      {
-        method: request.method,
-        url: request.url,
-        status: reply.statusCode,
-        ms: Math.round(reply.elapsedTime),
-      },
-      'request',
-    );
-  });
+  registerRequestLog(app);
 
   const { ch, pg, writer } = services;
-  writer.setErrorHandler((table, error, rows, dropped) =>
-    app.log[dropped ? 'error' : 'warn'](
-      { err: error, table, rows, dropped },
-      'clickhouse write failed',
+  // An outage fails every insert the same way: the first failure of a kind is logged with its
+  // stack, the repeats are counted into one line per 30 s.
+  const writeErrors = new RepeatThrottle((key, repeats, windowMs) =>
+    app.log.error(
+      { failure: key, repeats, windowSeconds: windowMs / 1000 },
+      `clickhouse write failed: ${repeats} more in the last ${windowMs / 1000}s`,
     ),
   );
+  app.addHook('onClose', async () => writeErrors.close());
+  writer.setErrorHandler((table, error, failure) => {
+    if (!writeErrors.allow(`${table}: ${errorKind(error)}`)) return;
+    app.log[failure.retrying < failure.rows ? 'error' : 'warn'](
+      { err: error, table, ...failure },
+      'clickhouse write failed',
+    );
+  });
   const auth = new AuthService(
     pg.db,
     (error) => app.log.error({ err: error }, 'session purge failed'),
