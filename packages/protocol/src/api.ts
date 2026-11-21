@@ -5,8 +5,8 @@
  * - Element ids are base36 strings (same as on the wire).
  * - Person ids are the identified user id when known, otherwise the anonymous id.
  * - `day` values are `YYYY-MM-DD` (UTC); timestamps are ISO-8601 strings.
- * - Time-ranged endpoints accept `?range=24h|7d|30d|90d` (default 30d) or explicit `from`/`to`
- *   (YYYY-MM-DD).
+ * - Analytics presets are rolling UTC windows. Explicit `from`/`to` dates (YYYY-MM-DD)
+ *   include both UTC dates. Returned ranges use ISO timestamps with an exclusive end.
  * - Errors are returned as `{ error: { code, message } }` with a matching HTTP status.
  */
 
@@ -20,6 +20,22 @@ export interface ApiError {
 }
 
 export type Range = '24h' | '7d' | '30d' | '90d';
+
+export interface RangeBounds {
+  /** Inclusive start, ISO-8601 UTC. */
+  from: string;
+  /** Exclusive end, ISO-8601 UTC. */
+  to: string;
+}
+
+export type BucketUnit = 'hour' | 'day';
+
+export interface SeriesBucket {
+  /** Start of the UTC hour or day, ISO-8601 UTC. */
+  start: string;
+  /** The selected interval includes only part of this bucket. */
+  partial: boolean;
+}
 
 export interface RangeQuery {
   range?: Range;
@@ -125,36 +141,33 @@ export interface Kpi {
 }
 
 export interface OverviewResponse {
-  range: { from: string; to: string };
+  range: RangeBounds;
+  bucket: BucketUnit;
   kpis: {
     people: Kpi;
     sessions: Kpi;
     clicks: Kpi;
     friction: Kpi;
   };
-  series: Array<{
-    day: string;
-    people: number;
-    sessions: number;
-    clicks: number;
-    friction: number;
-  }>;
+  series: Array<
+    SeriesBucket & {
+      people: number;
+      sessions: number;
+      clicks: number;
+      friction: number;
+    }
+  >;
   topElements: ElementRow[];
   topFriction: FrictionIssue[];
   topPages: PageRow[];
-  /** the exact spans behind the numbers (with `24h` the KPIs cover 24 hours, the lists two days) */
-  windows: OverviewWindows;
-}
-
-export interface OverviewWindows {
-  /** KPIs: current [start, end) vs previous [previousStart, start), ISO timestamps */
-  kpis: { previousStart: string; start: string; end: string };
-  /** series and top lists: whole UTC days, inclusive (the same days as `range`) */
-  lists: { from: string; to: string };
+  /** Start of the equally long period immediately before `range.from`. */
+  previousFrom: string;
+  featureAreas: Array<{ area: string; clicks: number; elements: number; unused: number }>;
 }
 
 // ---------------------------------------------------------------- elements (features)
 
+/** Unused elements have a nonempty audience and usage below 5%. */
 export type ElementFilter = 'all' | 'unused' | 'friction';
 export type ElementSort = 'clicks' | 'people' | 'usage' | 'friction' | 'impressions';
 
@@ -162,6 +175,8 @@ export interface ElementsQuery extends RangeQuery {
   filter?: ElementFilter;
   sort?: ElementSort;
   route?: string;
+  /** Exact classified feature area. */
+  area?: string;
   kind?: ElementKind;
   q?: string;
   limit?: number;
@@ -174,34 +189,47 @@ export interface ElementRow extends ElementSummary {
   /** distinct people who clicked */
   people: number;
   impressions: number;
-  /** distinct people who saw the element */
+  /** Estimated distinct people with a recorded impression. */
   viewers: number;
-  /** people / viewers, 0-1, null when the element was never seen */
+  /** Estimated distinct people with an impression or a click in the interval. */
+  audience: number;
+  /** Clickers / audience (0–1), or null for an empty audience. */
   usageRate: number | null;
   friction: FrictionCounts;
   frictionTotal: number;
   /** distinct people affected by friction on this element */
   frictionPeople: number;
-  /** clicks per day across the range */
+  /** Clicks per bucket in the response’s bucket order, including partial buckets. */
   spark: number[];
   firstSeen: string;
   lastSeen: string;
 }
 
+/** Rows and count of an element listing. */
 export interface ElementsResponse {
   rows: ElementRow[];
   total: number;
 }
 
+/** GET /api/projects/:id/elements */
+export interface RangedElementsResponse extends ElementsResponse {
+  range: RangeBounds;
+  bucket: BucketUnit;
+  buckets: SeriesBucket[];
+}
+
 export interface ElementDetailResponse {
+  range: RangeBounds;
+  bucket: BucketUnit;
   element: ElementRow;
-  series: Array<{
-    day: string;
-    clicks: number;
-    people: number;
-    impressions: number;
-    friction: number;
-  }>;
+  series: Array<
+    SeriesBucket & {
+      clicks: number;
+      people: number;
+      impressions: number;
+      friction: number;
+    }
+  >;
   byRoute: Array<{ route: string; clicks: number; people: number; impressions: number }>;
   labels: Array<{ label: string; clicks: number }>;
   topPeople: Array<{ personId: string; userId: string | null; clicks: number; lastSeen: string }>;
@@ -230,9 +258,11 @@ export interface FrictionIssue {
 }
 
 export interface FrictionResponse {
+  range: RangeBounds;
+  bucket: BucketUnit;
   issues: FrictionIssue[];
   totals: FrictionCounts;
-  series: Array<{ day: string } & FrictionCounts>;
+  series: Array<SeriesBucket & FrictionCounts>;
 }
 
 // ---------------------------------------------------------------- pages
@@ -249,6 +279,7 @@ export interface PageRow {
 }
 
 export interface PagesResponse {
+  range: RangeBounds;
   rows: PageRow[];
 }
 
@@ -274,6 +305,7 @@ export interface PersonRow {
 }
 
 export interface PeopleResponse {
+  range: RangeBounds;
   rows: PersonRow[];
   total: number;
 }
@@ -294,6 +326,7 @@ export interface SessionRow {
 }
 
 export interface PersonDetailResponse {
+  range: RangeBounds;
   person: PersonRow;
   topElements: Array<{ element: ElementSummary; clicks: number }>;
   sessions: SessionRow[];

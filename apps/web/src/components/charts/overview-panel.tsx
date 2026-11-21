@@ -12,9 +12,9 @@ import {
   YAxis,
 } from 'recharts';
 import { Delta } from '@/components/metrics';
-import { delta, formatCompact, formatDay } from '@/lib/format';
+import { delta, formatCompact } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { axisProps, ChartTooltip } from './chart-tooltip';
+import { axisProps, bucketTick, ChartTooltip, CompleteBucketsNote } from './chart-tooltip';
 
 type MetricKey = 'people' | 'sessions' | 'clicks' | 'friction';
 
@@ -28,10 +28,13 @@ const METRICS: { key: MetricKey; label: string; color: string; invert?: boolean 
 export function OverviewPanel({
   kpis,
   series,
+  bucket,
 }: {
   kpis: OverviewResponse['kpis'];
   series: OverviewResponse['series'];
+  bucket: OverviewResponse['bucket'];
 }) {
+  const complete = series.filter((point) => !point.partial);
   const [metric, setMetric] = useState<MetricKey>('people');
   const gradientId = useId().replace(/:/g, '');
   const active = METRICS.find((m) => m.key === metric) ?? METRICS[0]!;
@@ -79,7 +82,7 @@ export function OverviewPanel({
       </fieldset>
       <div className="h-64 px-2 pt-4 pb-2">
         <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={series} margin={{ top: 4, right: 12, left: 0, bottom: 0 }}>
+          <AreaChart data={complete} margin={{ top: 4, right: 12, left: 0, bottom: 0 }}>
             <defs>
               <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={active.color} stopOpacity={0.22} />
@@ -88,8 +91,8 @@ export function OverviewPanel({
             </defs>
             <CartesianGrid vertical={false} stroke="var(--chart-grid)" />
             <XAxis
-              dataKey="day"
-              tickFormatter={formatDay}
+              dataKey="start"
+              tickFormatter={(start: string) => bucketTick(start, bucket)}
               minTickGap={32}
               tickMargin={8}
               {...axisProps}
@@ -107,6 +110,7 @@ export function OverviewPanel({
                   active={props.active}
                   payload={props.payload as never}
                   label={props.label as string}
+                  bucket={bucket}
                   series={[{ key: active.key, label: active.label, color: active.color }]}
                 />
               )}
@@ -123,6 +127,11 @@ export function OverviewPanel({
           </AreaChart>
         </ResponsiveContainer>
       </div>
+      {complete.length < series.length && (
+        <div className="px-4 pb-3">
+          <CompleteBucketsNote bucket={bucket} />
+        </div>
+      )}
     </section>
   );
 }

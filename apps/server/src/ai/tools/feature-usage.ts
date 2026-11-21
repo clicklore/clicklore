@@ -1,7 +1,10 @@
 import { select } from '../../clickhouse/client';
+import { rangeForWindow } from '../../queries/range';
+import { elementSource } from '../../queries/rollups';
+import { ELEMENT_AUDIENCE, rangeParams } from '../../queries/sql';
 import { compactElements } from './resolve';
 import { defineTool } from './types';
-import { resolveWindow, WINDOW_PROPERTIES, type WindowArgs, windowDays } from './window';
+import { resolveWindow, WINDOW_PROPERTIES, type WindowArgs } from './window';
 
 interface Args extends WindowArgs {
   sort: 'least_used' | 'most_used' | 'most_seen';
@@ -15,11 +18,12 @@ interface Row {
   n_clicks: number;
   n_clickers: number;
   n_viewers: number;
-  n_impressions: number;
+  n_audience: number;
+  usage_rate: number | null;
 }
 
 const ORDER: Record<Args['sort'], string> = {
-  least_used: 'usage ASC, n_viewers DESC',
+  least_used: 'usage_rate ASC, n_audience DESC',
   most_used: 'n_clickers DESC, n_clicks DESC',
   most_seen: 'n_viewers DESC',
 };
@@ -27,9 +31,8 @@ const ORDER: Record<Args['sort'], string> = {
 export const featureUsage = defineTool<Args>({
   name: 'feature_usage',
   description:
-    'Usage of interactive elements (features): how many people saw each one vs clicked it. ' +
-    'Use sort=least_used for "unused / ignored features", most_used for the most popular ones. ' +
-    'Reads daily rollups, so the window is rounded to whole UTC days.',
+    'Usage is the share of people with a recorded impression or click who clicked the feature. ' +
+    'Use sort=least_used for "unused / ignored features", most_used for the most popular ones.',
   parameters: {
     type: 'object',
     additionalProperties: false,
@@ -46,33 +49,29 @@ export const featureUsage = defineTool<Args>({
         type: 'integer',
         minimum: 1,
         maximum: 100000,
-        description:
-          'Ignore elements seen by fewer people (default 3) so rare ones do not dominate',
+        description: 'Minimum people with a recorded impression (default 3)',
       },
       limit: { type: 'integer', minimum: 1, maximum: 50 },
     },
   },
   async execute(ctx, args) {
     const window = resolveWindow(args, ctx.now, 720);
-    const days = windowDays(window);
+    const range = rangeForWindow(window.start, window.end);
     const rows = await select<Row>(
       ctx.ch,
       `SELECT element_id,
               sum(clicks) AS n_clicks,
               uniqMerge(clickers) AS n_clickers,
               uniqMerge(viewers) AS n_viewers,
-              sum(impressions) AS n_impressions,
-              if(n_viewers = 0, 0, least(1, n_clickers / n_viewers)) AS usage
-       FROM element_daily
-       WHERE project_id = {project:UInt32} AND day BETWEEN {from:Date} AND {to:Date}
-         ${args.route ? 'AND route = {route:String}' : ''}
+              ${ELEMENT_AUDIENCE} AS n_audience,
+              n_clickers / nullIf(n_audience, 0) AS usage_rate
+       FROM ${elementSource(range, args.route ? 'route = {route:String}' : '1')}
        GROUP BY element_id
        HAVING n_viewers >= {minViewers:UInt32}
        ORDER BY ${ORDER[args.sort]}
        LIMIT {limit:UInt32}`,
       {
-        project: ctx.projectId,
-        ...days,
+        ...rangeParams(ctx.projectId, range),
         route: args.route,
         minViewers: args.minViewers ?? 3,
         limit: args.limit ?? 10,
@@ -89,17 +88,17 @@ export const featureUsage = defineTool<Args>({
       most_seen: 'Most seen features',
     };
     return {
-      label: `${title[args.sort]}${args.route ? ` on ${args.route}` : ''} · ${days.from} – ${days.to}`,
+      label: `${title[args.sort]}${args.route ? ` on ${args.route}` : ''} · ${window.label}`,
       rows: rows.length,
       data: {
-        days,
+        window: range.bounds,
         rows: rows.map((r) => ({
           element: elements.get(r.element_id),
           clicks: r.n_clicks,
           clickers: r.n_clickers,
           viewers: r.n_viewers,
-          usageRate:
-            r.n_viewers === 0 ? null : Math.min(1, Number((r.n_clickers / r.n_viewers).toFixed(3))),
+          audience: r.n_audience,
+          usageRate: r.usage_rate,
         })),
       },
     };

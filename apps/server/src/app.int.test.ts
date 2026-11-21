@@ -1,15 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import type { Batch, WireEvent } from '@clicklore/protocol';
+import { type Batch, LIMITS, type WireEvent } from '@clicklore/protocol';
 import type {
-  ElementsResponse,
+  ElementDetailResponse,
+  FrictionResponse,
   MeResponse,
   OverviewResponse,
+  PagesResponse,
+  PeopleResponse,
   Project,
   ProjectsResponse,
+  RangedElementsResponse,
   SessionDetailResponse,
 } from '@clicklore/protocol/api';
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { InsightStore } from './ai/insights';
+import { comparePeriods } from './ai/tools/compare';
 import { type AppOptions, buildApp, closeServices, createServices, type Services } from './app';
 import { select } from './clickhouse/client';
 import type { EventRow } from './clickhouse/rows';
@@ -19,6 +25,7 @@ import { memberships } from './db/schema';
 import { IngestService } from './ingest/service';
 import { TokenBuckets } from './lib/token-bucket';
 import { runMigrations } from './migrations';
+import { DAY_MS, floorBucket, HOUR_MS } from './queries/range';
 import { integrationInfra } from './testing/infra';
 
 /**
@@ -120,6 +127,34 @@ function makeBatch(events: WireEvent[], extra: Partial<Batch> = {}): Batch {
   };
 }
 
+/** Store timestamped fixtures via the normaliser and the production rollup writer. */
+async function backfill(
+  h: Harness,
+  projectId: number,
+  events: WireEvent[],
+  extra: Partial<Batch> = {},
+): Promise<void> {
+  const now = Date.now();
+  const service = new IngestService(h.services.writer);
+  const batches = [];
+  for (let i = 0; i < events.length; i += LIMITS.maxEventsPerBatch) {
+    const slice = events.slice(i, i + LIMITS.maxEventsPerBatch);
+    batches.push(
+      service.ingest(makeBatch(slice, { at: now, ...extra }), {
+        projectId,
+        browser: '',
+        os: '',
+        device: '',
+        country: '',
+        now,
+        backfill: true,
+      }),
+    );
+  }
+  const results = await Promise.all(batches);
+  expect(results.reduce((sum, r) => sum + r.accepted, 0)).toBe(events.length);
+}
+
 describe.skipIf(!reachable)('app (integration)', () => {
   let h: Harness;
   const sessionId = randomUUID();
@@ -177,13 +212,13 @@ describe.skipIf(!reachable)('app (integration)', () => {
     const now = Date.now();
     const batch = makeBatch(
       [
-        { t: 'ss', ts: now, p: '/', sw: 1280, sh: 800 },
-        { t: 'pv', ts: now, p: '/settings', pa: '/settings', ti: 'Settings' },
-        { t: 'im', ts: now + 10, p: '/settings', els: ['save1', 'unused1'] },
-        { t: 'ck', ts: now + 20, p: '/settings', el: 'save1' },
-        { t: 'ck', ts: now + 30, p: '/settings', el: 'save1' },
-        { t: 'rc', ts: now + 40, p: '/settings', el: 'save1', n: 4 },
-        { t: 'pl', ts: now + 5000, p: '/settings', d: 5000, sd: 70 },
+        { t: 'ss', ts: now - 5000, p: '/', sw: 1280, sh: 800 },
+        { t: 'pv', ts: now - 5000, p: '/settings', pa: '/settings', ti: 'Settings' },
+        { t: 'im', ts: now - 4990, p: '/settings', els: ['save1', 'unused1'] },
+        { t: 'ck', ts: now - 4980, p: '/settings', el: 'save1' },
+        { t: 'ck', ts: now - 4970, p: '/settings', el: 'save1' },
+        { t: 'rc', ts: now - 4960, p: '/settings', el: 'save1', n: 4 },
+        { t: 'pl', ts: now - 1, p: '/settings', d: 5000, sd: 70 },
       ],
       {
         s: sessionId,
@@ -209,7 +244,7 @@ describe.skipIf(!reachable)('app (integration)', () => {
 
     const body = (
       await h.api('GET', `/api/projects/${h.project.id}/elements`)
-    ).json<ElementsResponse>();
+    ).json<RangedElementsResponse>();
     const save = body.rows.find((r) => r.id === 'save1');
     expect(save).toMatchObject({
       label: 'Save',
@@ -221,15 +256,15 @@ describe.skipIf(!reachable)('app (integration)', () => {
     expect(save?.friction.rage_click).toBe(1);
 
     const unused = await h.api('GET', `/api/projects/${h.project.id}/elements?filter=unused`);
-    expect(unused.json<ElementsResponse>().rows.map((r) => r.id)).toEqual(['unused1']);
+    expect(unused.json<RangedElementsResponse>().rows.map((r) => r.id)).toEqual(['unused1']);
 
-    const o = (await h.api('GET', `/api/projects/${h.project.id}/overview?range=7d`)).json<
-      OverviewResponse & { windows: { lists: { from: string; to: string } } }
-    >();
+    const o = (
+      await h.api('GET', `/api/projects/${h.project.id}/overview?range=7d`)
+    ).json<OverviewResponse>();
     expect(o.kpis.people.value).toBe(1);
     expect(o.kpis.clicks.value).toBe(2);
     expect(o.topFriction[0]).toMatchObject({ type: 'rage_click', people: 1 });
-    expect(o.windows.lists).toEqual(o.range);
+    expect(o.topElements[0]?.clicks).toBe(o.kpis.clicks.value);
 
     const listed = (await h.api('GET', '/api/projects')).json<ProjectsResponse>().projects;
     expect(listed.find((p) => p.id === h.project.id)?.eventsLast24h).toBeGreaterThanOrEqual(7);
@@ -318,7 +353,7 @@ describe.skipIf(!reachable)('app (integration)', () => {
     await h.services.writer.flush();
     const search = async (q: string) =>
       (await h.api('GET', `/api/projects/${h.project.id}/elements?q=${q}`))
-        .json<ElementsResponse>()
+        .json<RangedElementsResponse>()
         .rows.map((r) => r.id);
     expect(await search('New')).toEqual(['renamed1']);
     expect(await search('Old')).toEqual([]);
@@ -327,43 +362,201 @@ describe.skipIf(!reachable)('app (integration)', () => {
   it('reports the real total for a page past the end', async () => {
     const all = (
       await h.api('GET', `/api/projects/${h.project.id}/elements`)
-    ).json<ElementsResponse>();
+    ).json<RangedElementsResponse>();
     expect(all.total).toBeGreaterThan(0);
     const past = (
       await h.api('GET', `/api/projects/${h.project.id}/elements?offset=500`)
-    ).json<ElementsResponse>();
-    expect(past).toEqual({ rows: [], total: all.total });
+    ).json<RangedElementsResponse>();
+    expect(past).toMatchObject({ rows: [], total: all.total });
   });
 
-  it('computes KPI deltas over exact windows (24h is 24 hours)', async () => {
-    const created = await h.api('POST', '/api/projects', { name: 'KPI windows' });
-    expect(created.statusCode).toBe(201);
-    const project = created.json<Project>();
-    const now = Date.now();
-    const service = new IngestService(h.services.writer);
-    await service.ingest(
-      makeBatch(
-        [
-          { t: 'ck', ts: now - 1 * 3_600_000, p: '/', el: 'kpi1' },
-          { t: 'ck', ts: now - 30 * 3_600_000, p: '/', el: 'kpi1' },
-          { t: 'ck', ts: now - 50 * 3_600_000, p: '/', el: 'kpi1' },
-        ],
-        { at: now },
+  it('uses one exact rolling window for KPIs, charts, feature totals, pages and people', async () => {
+    const project = (
+      await h.api('POST', '/api/projects', { name: 'Rolling windows' })
+    ).json<Project>();
+    const now = floorBucket(Date.now(), DAY_MS) + 18.5 * HOUR_MS;
+    const clickAndPage = (ts: number): WireEvent[] => [
+      { t: 'ck', ts, p: '/range', el: 'kpi1' },
+      { t: 'pv', ts, p: '/range', pa: '/range' },
+      { t: 'rc', ts, p: '/range', el: 'kpi1', n: 3 },
+    ];
+    await backfill(h, project.id, [
+      ...clickAndPage(now - HOUR_MS),
+      ...clickAndPage(now - DAY_MS), // inclusive start of the 24h range
+      ...clickAndPage(now - 30 * HOUR_MS),
+      ...clickAndPage(now - 7 * DAY_MS + 1),
+      ...clickAndPage(now - 7 * DAY_MS - 1),
+      ...clickAndPage(now), // exclusive end
+    ]);
+    const base = `/api/projects/${project.id}`;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(now);
+      for (const [preset, length, clicks, previous] of [
+        ['24h', DAY_MS, 2, 1],
+        ['7d', 7 * DAY_MS, 4, 1],
+      ] as const) {
+        const get = (path: string) => h.api('GET', `${base}/${path}?range=${preset}`);
+        const [o, features, pages, people, friction, detail] = await Promise.all([
+          get('overview').then((r) => r.json<OverviewResponse>()),
+          get('elements').then((r) => r.json<RangedElementsResponse>()),
+          get('pages').then((r) => r.json<PagesResponse>()),
+          get('people').then((r) => r.json<PeopleResponse>()),
+          get('friction').then((r) => r.json<FrictionResponse>()),
+          get('elements/kpi1').then((r) => r.json<ElementDetailResponse>()),
+        ]);
+        const bounds = {
+          from: new Date(now - length).toISOString(),
+          to: new Date(now).toISOString(),
+        };
+        for (const result of [o, features, pages, people, friction, detail]) {
+          expect(result.range).toEqual(bounds);
+        }
+        expect(o.previousFrom).toBe(new Date(now - 2 * length).toISOString());
+        expect(o.kpis.clicks).toEqual({ value: clicks, previous });
+        expect(o.bucket).toBe(preset === '24h' ? 'hour' : 'day');
+        expect(o.series).toHaveLength(preset === '24h' ? 25 : 8);
+        expect(o.series[0]?.partial).toBe(true);
+        expect(o.series.at(-1)?.partial).toBe(true);
+        expect(o.series.reduce((sum, point) => sum + point.clicks, 0)).toBe(clicks);
+        expect(o.topElements[0]?.clicks).toBe(clicks);
+        expect(features.rows[0]?.spark.reduce((sum, n) => sum + n, 0)).toBe(clicks);
+        expect(pages.rows[0]?.views).toBe(clicks);
+        expect(people.rows[0]?.clicks).toBe(clicks);
+        expect(friction.totals.rage_click).toBe(clicks);
+        expect(detail.byRoute[0]?.clicks).toBe(clicks);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('merges disjoint and overlapping audiences across UTC days', async () => {
+    const project = (
+      await h.api('POST', '/api/projects', { name: 'Feature audience' })
+    ).json<Project>();
+    const midnight = Date.UTC(2026, 0, 2);
+    const route = '/audience';
+    await backfill(
+      h,
+      project.id,
+      [
+        { t: 'ck', ts: midnight - 1, p: route, el: 'shared' },
+        { t: 'ck', ts: midnight - 1, p: route, el: 'disjoint' },
+        { t: 'im', ts: midnight + 1, p: route, els: ['shared'] },
+      ],
+      { u: 'clicker' },
+    );
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        backfill(h, project.id, [{ t: 'im', ts: midnight + 1, p: route, els: ['disjoint'] }], {
+          u: `viewer-${i}`,
+        }),
       ),
-      { projectId: project.id, browser: '', os: '', device: '', country: '', now, backfill: true },
     );
-    const o = (
-      await h.api('GET', `/api/projects/${project.id}/overview?range=24h`)
-    ).json<OverviewResponse>();
-    expect(o.kpis.clicks).toEqual({ value: 1, previous: 1 });
-    expect(o.series).toHaveLength(2);
-    const { windows } = o as OverviewResponse & {
-      windows: { kpis: { previousStart: string; start: string; end: string } };
+    const base = `/api/projects/${project.id}/elements`;
+    const dates = 'from=2026-01-01&to=2026-01-02';
+    const { rows } = (await h.api('GET', `${base}?${dates}`)).json<RangedElementsResponse>();
+    expect(rows.find((row) => row.id === 'shared')).toMatchObject({
+      people: 1,
+      viewers: 1,
+      audience: 1,
+      usageRate: 1,
+    });
+    expect(rows.find((row) => row.id === 'disjoint')).toMatchObject({
+      people: 1,
+      viewers: 20,
+      audience: 21,
+      usageRate: 1 / 21,
+    });
+    const unused = (
+      await h.api('GET', `${base}?${dates}&filter=unused`)
+    ).json<RangedElementsResponse>();
+    expect(unused.rows.map((row) => row.id)).toEqual(['disjoint']);
+    const detail = (
+      await h.api('GET', `${base}/shared?from=2026-01-01&to=2026-01-01`)
+    ).json<ElementDetailResponse>();
+    expect(detail.element).toMatchObject({ people: 1, viewers: 0, audience: 1, usageRate: 1 });
+  });
+
+  it('filters sparks by route and finds classified elements before ranking and pagination', async () => {
+    const project = (
+      await h.api('POST', '/api/projects', { name: 'Feature filters' })
+    ).json<Project>();
+    const ts = Date.UTC(2026, 0, 2, 12);
+    const ranked = Array.from({ length: 201 }, (_, i): WireEvent[] => [
+      { t: 'ck', ts, p: '/here', el: (1000 + i).toString(36) },
+      { t: 'ck', ts, p: '/elsewhere', el: (1000 + i).toString(36) },
+    ]).flat();
+    await backfill(h, project.id, [...ranked, { t: 'ck', ts, p: '/here', el: 'rare' }]);
+    const area = "Admin's reports";
+    await new InsightStore(h.services.pg.db).upsert(project.id, 'fixture', [
+      {
+        elementId: Number.parseInt('rare', 36),
+        area,
+        name: 'Rare',
+        intent: 'navigate',
+        described: 'fixture',
+      },
+    ]);
+
+    const base = `/api/projects/${project.id}`;
+    const dates = 'from=2026-01-02&to=2026-01-02';
+    const get = async (filters: string) => {
+      const response = await h.api('GET', `${base}/elements?${dates}&${filters}`);
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json<RangedElementsResponse>();
     };
-    expect(Date.parse(windows.kpis.end) - Date.parse(windows.kpis.start)).toBe(24 * 3_600_000);
-    expect(Date.parse(windows.kpis.start) - Date.parse(windows.kpis.previousStart)).toBe(
-      24 * 3_600_000,
+    const top = await get('limit=200');
+    expect(top.rows.some((row) => row.id === 'rare')).toBe(false);
+    expect(top.total).toBe(202);
+    const routeOnly = await get('route=%2Fhere&limit=1');
+    expect(routeOnly.rows[0]).toMatchObject({ clicks: 1, spark: [1], routes: ['/here'] });
+    const areaFilter = `area=${encodeURIComponent(area)}`;
+    const filtered = await get(`${areaFilter}&route=%2Fhere&limit=1`);
+    expect(filtered).toMatchObject({ rows: [{ id: 'rare', clicks: 1, spark: [1] }], total: 1 });
+    expect(await get(`${areaFilter}&offset=1`)).toMatchObject({ rows: [], total: 1 });
+    expect(await get(`${areaFilter}&route=%2Felsewhere`)).toMatchObject({ rows: [], total: 0 });
+    const overview = (await h.api('GET', `${base}/overview?${dates}`)).json<OverviewResponse>();
+    expect(overview.featureAreas).toEqual([{ area, clicks: 1, elements: 1, unused: 0 }]);
+  });
+
+  it('ranks assistant movers after measuring each group in both periods', async () => {
+    const project = (
+      await h.api('POST', '/api/projects', { name: 'Compare periods' })
+    ).json<Project>();
+    const now = Date.now();
+    const previous = now - 1.5 * HOUR_MS;
+    const current = now - 0.5 * HOUR_MS;
+    const competitors = Array.from({ length: 500 }, (_, i): WireEvent[] => [
+      { t: 'ck', ts: previous, p: `/other-${i}`, el: 'cmp1' },
+      { t: 'ck', ts: previous, p: `/other-${i}`, el: 'cmp1' },
+      { t: 'ck', ts: current, p: `/other-${i}`, el: 'cmp1' },
+    ]).flat();
+    await backfill(h, project.id, [
+      ...competitors,
+      { t: 'ck', ts: previous, p: '/mover', el: 'cmp1' },
+      ...Array.from(
+        { length: 3 },
+        (): WireEvent => ({ t: 'ck', ts: current, p: '/mover', el: 'cmp1' }),
+      ),
+    ]);
+    const result = await comparePeriods.execute(
+      {
+        ch: h.services.ch,
+        log: h.app.log,
+        query: {},
+        projectId: project.id,
+        now,
+        areas: async () => new Map(),
+      },
+      { metric: 'clicks', hours: 1, groupBy: 'route', limit: 1 },
     );
+    expect(result.data).toMatchObject({
+      current: 503,
+      previous: 1001,
+      movers: [{ route: '/mover', current: 3, previous: 1, change: '+200%' }],
+    });
   });
 
   it('merges hourly rollups and partial-hour raw events into distinct people', async () => {

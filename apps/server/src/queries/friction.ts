@@ -1,17 +1,18 @@
-import type { FrictionType } from '@clicklore/protocol';
+import { FRICTION_TYPES, type FrictionType } from '@clicklore/protocol';
 import type { FrictionCounts, FrictionIssue, FrictionResponse } from '@clicklore/protocol/api';
 import { type ClickHouseClient, chTimeToIso, select } from '../clickhouse/client';
 import { issueDetail } from './detail';
 import { describe, loadDescriptors } from './element-lookup';
-import { type DayRange, fillDays } from './range';
+import { type DayRange, fillBuckets } from './range';
+import { elementSource } from './rollups';
 import {
-  EVENTS_RANGE,
+  EXACT_EVENTS_RANGE,
   emptyFriction,
   FRICTION_IN,
   FRICTION_SUMS,
   type FrictionSumRow,
   frictionCounts,
-  ROLLUP_RANGE,
+  rangeParams,
 } from './sql';
 
 interface IssueRow {
@@ -53,11 +54,11 @@ export async function queryFrictionIssues(
             toUInt32(quantile(0.75)(duration_ms)) AS p75_duration,
             avg(count) AS avg_burst
      FROM events
-     WHERE ${EVENTS_RANGE} AND type IN (${FRICTION_IN})
+     WHERE ${EXACT_EVENTS_RANGE} AND type IN (${FRICTION_IN})
      GROUP BY element_id, type, route
      ORDER BY people DESC, n DESC, last_ts DESC
      LIMIT {limit:UInt32}`,
-    { project: projectId, from: range.from, to: range.to, limit },
+    { ...rangeParams(projectId, range), limit },
   );
   const descriptors = await loadDescriptors(
     ch,
@@ -87,27 +88,29 @@ export async function queryFriction(
   projectId: number,
   range: DayRange,
 ): Promise<FrictionResponse> {
-  const params = { project: projectId, from: range.from, to: range.to };
-  const [issues, totals, series] = await Promise.all([
+  const params = rangeParams(projectId, range);
+  const [issues, series] = await Promise.all([
     queryFrictionIssues(ch, projectId, range, 100),
-    select<FrictionSumRow>(
+    select<FrictionSumRow & { bucket: string }>(
       ch,
-      `SELECT ${FRICTION_SUMS} FROM element_daily WHERE ${ROLLUP_RANGE}`,
-      params,
-    ),
-    select<FrictionSumRow & { day: string }>(
-      ch,
-      `SELECT day, ${FRICTION_SUMS}
-       FROM element_daily WHERE ${ROLLUP_RANGE} GROUP BY day ORDER BY day`,
+      `SELECT bucket, ${FRICTION_SUMS}
+       FROM ${elementSource(range)} GROUP BY bucket`,
       params,
     ),
   ]);
-  const daily = series.map((r) => ({ day: r.day, ...frictionCounts(r) }));
+  const counts = series.map((r) => ({ start: chTimeToIso(r.bucket), ...frictionCounts(r) }));
+  const totals = emptyFriction();
+  for (const row of counts) {
+    for (const type of FRICTION_TYPES) totals[type] += row[type];
+  }
+
   return {
+    range: range.bounds,
+    bucket: range.bucket,
     issues,
-    totals: totals[0] ? frictionCounts(totals[0]) : emptyFriction(),
-    series: fillDays<{ day: string } & FrictionCounts>(range.days, daily, (day) => ({
-      day,
+    totals,
+    series: fillBuckets<{ start: string } & FrictionCounts>(range.buckets, counts, (start) => ({
+      start,
       ...emptyFriction(),
     })),
   };

@@ -1,10 +1,18 @@
-import type { Kpi, OverviewResponse } from '@clicklore/protocol/api';
-import { type ClickHouseClient, msToChTime, select } from '../clickhouse/client';
-import { queryElements } from './elements';
+import type { ElementInsight, Kpi, OverviewResponse } from '@clicklore/protocol/api';
+import { type ClickHouseClient, chTimeToIso, msToChTime, select } from '../clickhouse/client';
+import { queryElements, queryFeatureAreas } from './elements';
 import { queryFrictionIssues } from './friction';
 import { queryPages } from './pages';
-import { type DayRange, fillDays, type TimeWindow } from './range';
-import { FRICTION_IN } from './sql';
+import {
+  ceilBucket,
+  type DayRange,
+  fillBuckets,
+  floorBucket,
+  HOUR_MS,
+  isoDay,
+  type TimeWindow,
+} from './range';
+import { bucketSql, EXACT_EVENTS_RANGE, FRICTION_IN, rangeParams } from './sql';
 
 interface Totals {
   people: number;
@@ -24,12 +32,8 @@ interface KpiRow {
   p_friction: number;
 }
 
-/**
- * Which time span each part of the Overview covers. With `range=24h` they differ: the KPIs cover
- * exactly the last 24 hours, the chart and the top lists the two UTC days that window touches.
- */
 interface SeriesRow {
-  day: string;
+  bucket: string;
   n_people: number;
   n_sessions: number;
   n_clicks: number;
@@ -40,56 +44,82 @@ export async function queryOverview(
   ch: ClickHouseClient,
   projectId: number,
   range: DayRange,
+  insights: ElementInsight[] = [],
 ): Promise<OverviewResponse> {
-  const [kpis, series, elements, friction, pages] = await Promise.all([
+  const [kpis, series, elements, friction, pages, featureAreas] = await Promise.all([
     queryKpis(ch, projectId, range.window),
-    select<SeriesRow>(
-      ch,
-      `SELECT day,
-              uniqMerge(people) AS n_people, uniqMerge(sessions) AS n_sessions,
-              sum(clicks) AS n_clicks, sum(friction) AS n_friction
-       FROM project_daily
-       WHERE project_id = {project:UInt32} AND day BETWEEN {from:Date} AND {to:Date}
-       GROUP BY day ORDER BY day`,
-      { project: projectId, from: range.from, to: range.to },
-    ),
+    querySeries(ch, projectId, range),
     queryElements(ch, projectId, range, { filter: 'all', sort: 'clicks', limit: 5, offset: 0 }),
     queryFrictionIssues(ch, projectId, range, 5),
     queryPages(ch, projectId, range, 5),
+    queryFeatureAreas(ch, projectId, range, insights),
   ]);
 
-  const { prevStart, start, end } = range.window;
   return {
-    range: { from: range.from, to: range.to },
-    windows: {
-      kpis: {
-        previousStart: new Date(prevStart).toISOString(),
-        start: new Date(start).toISOString(),
-        end: new Date(end).toISOString(),
-      },
-      lists: { from: range.from, to: range.to },
-    },
+    range: range.bounds,
+    bucket: range.bucket,
+    previousFrom: new Date(range.window.prevStart).toISOString(),
     kpis,
-    series: fillDays(
-      range.days,
-      series.map((r) => ({
-        day: r.day,
-        people: r.n_people,
-        sessions: r.n_sessions,
-        clicks: r.n_clicks,
-        friction: r.n_friction,
-      })),
-      (day) => ({ day, people: 0, sessions: 0, clicks: 0, friction: 0 }),
-    ),
+    series,
     topElements: elements.rows,
     topFriction: friction,
     topPages: pages.rows,
+    featureAreas,
   };
 }
 
-const HOUR_MS = 3_600_000;
-const floorHour = (ms: number) => ms - (ms % HOUR_MS);
-const ceilHour = (ms: number) => floorHour(ms + HOUR_MS - 1);
+const floorHour = (ms: number) => floorBucket(ms, HOUR_MS);
+const ceilHour = (ms: number) => ceilBucket(ms, HOUR_MS);
+
+async function querySeries(
+  ch: ClickHouseClient,
+  projectId: number,
+  range: DayRange,
+): Promise<OverviewResponse['series']> {
+  const { start, end } = range.window;
+  const rows = await select<SeriesRow>(
+    ch,
+    `SELECT bucket,
+            uniqMerge(people) AS n_people, uniqMerge(sessions) AS n_sessions,
+            sum(clicks) AS n_clicks, sum(friction) AS n_friction
+     FROM (
+       SELECT ${bucketSql(range.bucket, 'hour')} AS bucket,
+              people, sessions, toUInt64(clicks) AS clicks, toUInt64(friction) AS friction
+       FROM project_hourly
+       WHERE project_id = {project:UInt32}
+         AND hour >= {startWhole:DateTime('UTC')} AND hour < {endWhole:DateTime('UTC')}
+       UNION ALL
+       SELECT ${bucketSql(range.bucket, 'ts')} AS bucket,
+              uniqStateIf(person_hash, type != 'impressions') AS people,
+              uniqStateIf(session_id, type != 'impressions') AS sessions,
+              countIf(type = 'click') AS clicks,
+              countIf(type IN (${FRICTION_IN})) AS friction
+       FROM events
+       WHERE ${EXACT_EVENTS_RANGE}
+         AND ((toDate(ts) = {fromDay:Date} AND ts < {startWhole:DateTime('UTC')})
+           OR (toDate(ts) = {toDay:Date} AND ts >= {endWhole:DateTime('UTC')}))
+       GROUP BY bucket
+     )
+     GROUP BY bucket`,
+    {
+      ...rangeParams(projectId, range),
+      startWhole: msToChTime(ceilHour(start)).slice(0, 19),
+      endWhole: msToChTime(floorHour(end)).slice(0, 19),
+    },
+  );
+
+  return fillBuckets(
+    range.buckets,
+    rows.map((r) => ({
+      start: chTimeToIso(r.bucket),
+      people: r.n_people,
+      sessions: r.n_sessions,
+      clicks: r.n_clicks,
+      friction: r.n_friction,
+    })),
+    (start) => ({ start, people: 0, sessions: 0, clicks: 0, friction: 0 }),
+  );
+}
 
 /**
  * KPIs over exact windows: current [start, end) vs previous [prevStart, start). Daily rollups
@@ -131,13 +161,19 @@ async function queryKpis(
               countIf(type IN (${FRICTION_IN})) AS friction
        FROM events
        WHERE project_id = {project:UInt32}
-         AND ((ts >= {prevStart:DateTime64(3, 'UTC')} AND ts < {prevWhole:DateTime64(3, 'UTC')})
-           OR (ts >= {splitFrom:DateTime64(3, 'UTC')} AND ts < {splitTo:DateTime64(3, 'UTC')})
-           OR (ts >= {endWhole:DateTime64(3, 'UTC')} AND ts < {end:DateTime64(3, 'UTC')}))
+         AND ((toDate(ts) = {prevDay:Date}
+               AND ts >= {prevStart:DateTime64(3, 'UTC')} AND ts < {prevWhole:DateTime64(3, 'UTC')})
+           OR (toDate(ts) = {startDay:Date}
+               AND ts >= {splitFrom:DateTime64(3, 'UTC')} AND ts < {splitTo:DateTime64(3, 'UTC')})
+           OR (toDate(ts) = {endDay:Date}
+               AND ts >= {endWhole:DateTime64(3, 'UTC')} AND ts < {end:DateTime64(3, 'UTC')}))
        GROUP BY cur
      )`,
     {
       project: projectId,
+      prevDay: isoDay(window.prevStart),
+      startDay: isoDay(window.start),
+      endDay: isoDay(window.end),
       prevStart: msToChTime(window.prevStart),
       prevWhole: msToChTime(ceilHour(window.prevStart)),
       start: msToChTime(window.start),

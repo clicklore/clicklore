@@ -1,12 +1,13 @@
 'use client';
 
-import type { Range } from '@clicklore/protocol/api';
+import type { Range, RangeBounds } from '@clicklore/protocol/api';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useTransition } from 'react';
+import { formatDateTime } from '@/lib/format';
 import { DEFAULT_RANGE, RANGES } from '@/lib/range';
 import { cn } from '@/lib/utils';
 
-export function RangePicker({ value }: { value: Range }) {
+export function RangePicker({ value, interval }: { value: Range; interval?: RangeBounds }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -21,7 +22,7 @@ export function RangePicker({ value }: { value: Range }) {
     startTransition(() => router.push(qs ? `${pathname}?${qs}` : pathname, { scroll: false }));
   }
 
-  return (
+  const picker = (
     <fieldset
       className={cn(
         'inline-flex h-8 items-center rounded-md border bg-background p-0.5 shadow-xs',
@@ -48,5 +49,19 @@ export function RangePicker({ value }: { value: Range }) {
         );
       })}
     </fieldset>
+  );
+
+  if (!interval) return picker;
+
+  return (
+    <div className="flex flex-col items-start gap-1 sm:items-end">
+      {picker}
+      <span
+        className="text-xs text-muted-foreground tabular"
+        title={`${interval.from} to ${interval.to} (end exclusive)`}
+      >
+        {formatDateTime(interval.from, 'UTC')} – {formatDateTime(interval.to, 'UTC')} UTC
+      </span>
+    </div>
   );
 }

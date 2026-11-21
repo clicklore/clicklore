@@ -1,7 +1,8 @@
 import type { PageRow, PagesResponse } from '@clicklore/protocol/api';
 import { type ClickHouseClient, select } from '../clickhouse/client';
 import type { DayRange } from './range';
-import { ROLLUP_RANGE } from './sql';
+import { pageSource } from './rollups';
+import { rangeParams } from './sql';
 
 interface Row {
   route: string;
@@ -32,15 +33,14 @@ export async function queryPages(
             sum(quick_backs) AS n_quick_backs,
             sum(errors) AS n_errors,
             sum(friction) AS n_friction
-     FROM page_daily
-     WHERE ${ROLLUP_RANGE}
+     FROM ${pageSource(range)}
      GROUP BY route
      HAVING n_views > 0 OR n_friction > 0 OR n_errors > 0
      ORDER BY n_views DESC, route
      LIMIT {limit:UInt32}`,
-    { project: projectId, from: range.from, to: range.to, limit },
+    { ...rangeParams(projectId, range), limit },
   );
-  return { rows: rows.map(toPageRow) };
+  return { range: range.bounds, rows: rows.map(toPageRow) };
 }
 
 function toPageRow(r: Row): PageRow {

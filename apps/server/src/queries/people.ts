@@ -2,7 +2,8 @@ import type { PeopleResponse, PersonRow } from '@clicklore/protocol/api';
 import { type ClickHouseClient, chTimeToIso, select } from '../clickhouse/client';
 import { pageTotal } from './paging';
 import type { DayRange } from './range';
-import { ROLLUP_RANGE } from './sql';
+import { personSource } from './rollups';
+import { rangeParams } from './sql';
 import { loadTraits, type Traits } from './traits';
 
 export interface PeopleParams {
@@ -32,7 +33,7 @@ export async function queryPeople(
   range: DayRange,
   params: PeopleParams,
 ): Promise<PeopleResponse> {
-  const where = [ROLLUP_RANGE];
+  const where = ['1'];
   if (params.personId !== undefined) where.push('person = {person:String}');
   if (params.q !== undefined) {
     // the person id itself, or identified people whose latest traits (email, name...) contain q
@@ -53,14 +54,11 @@ export async function queryPeople(
            uniqMerge(sessions) AS n_sessions,
            min(first_ts) AS first_ts,
            max(last_ts) AS last_ts
-    FROM person_daily
-    WHERE ${where.join(' AND ')}
+    FROM ${personSource(range, where.join(' AND '))}
     GROUP BY person
     HAVING ${having}`;
   const queryParams = {
-    project: projectId,
-    from: range.from,
-    to: range.to,
+    ...rangeParams(projectId, range),
     person: params.personId,
     q: params.q,
     limit: params.limit,
@@ -83,6 +81,7 @@ export async function queryPeople(
     rows.map((r) => r.uid),
   );
   return {
+    range: range.bounds,
     rows: rows.map((r) => toPersonRow(r, traits.get(r.uid) ?? {})),
     total,
   };

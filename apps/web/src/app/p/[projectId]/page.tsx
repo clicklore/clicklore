@@ -1,10 +1,4 @@
-import type {
-  ElementsQuery,
-  ElementsResponse,
-  OverviewResponse,
-  Range,
-  RangeQuery,
-} from '@clicklore/protocol/api';
+import type { OverviewResponse, RangeQuery } from '@clicklore/protocol/api';
 import type { Metadata } from 'next';
 import { OverviewPanel } from '@/components/charts/overview-panel';
 import { elementName, FRICTION_META, FrictionIcon } from '@/components/element-meta';
@@ -15,7 +9,6 @@ import { PageHeader } from '@/components/page-header';
 import { RangePicker } from '@/components/shell/range-picker';
 import { apiFetch } from '@/lib/api';
 import { formatCompact, formatPercent } from '@/lib/format';
-import { getInsights, type Insights } from '@/lib/insights';
 import type { ProjectPageProps } from '@/lib/params';
 import { getProjectContext } from '@/lib/project';
 import { parseRange, rangeLabel, rangeQuery } from '@/lib/range';
@@ -30,13 +23,10 @@ export default async function OverviewPage({ params, searchParams }: ProjectPage
   const range = parseRange(sp.range);
   const q = rangeQuery(range);
 
-  const [data, insights] = await Promise.all([
-    apiFetch<OverviewResponse>(`/api/projects/${projectId}/overview`, {
-      query: { range } satisfies RangeQuery,
-    }),
-    getInsights(projectId),
-  ]);
-  const areas = insights.areas.length > 0 ? await areaClicks(projectId, range, insights) : [];
+  const data = await apiFetch<OverviewResponse>(`/api/projects/${projectId}/overview`, {
+    query: { range } satisfies RangeQuery,
+  });
+  const areas = data.featureAreas;
   const maxAreaClicks = Math.max(1, ...areas.map((a) => a.clicks));
 
   const maxClicks = Math.max(1, ...data.topElements.map((e) => e.clicks));
@@ -47,21 +37,16 @@ export default async function OverviewPage({ params, searchParams }: ProjectPage
     <>
       <PageHeader
         title="Overview"
-        description={
-          range === '24h'
-            ? // KPIs cover exactly 24 hours; the lists below are whole days (`data.windows`)
-              `What people did in ${project.name}, last 24 hours. Lists cover today and yesterday.`
-            : `What people did in ${project.name}, ${rangeLabel(range)}.`
-        }
+        description={`What people did in ${project.name}, ${rangeLabel(range)}.`}
         actions={
           <>
             <LivePill projectId={projectId} />
-            <RangePicker value={range} />
+            <RangePicker value={range} interval={data.range} />
           </>
         }
       />
       {!project.firstEventAt && <InstallCallout projectId={projectId} />}
-      <OverviewPanel kpis={data.kpis} series={data.series} />
+      <OverviewPanel kpis={data.kpis} series={data.series} bucket={data.bucket} />
 
       <div
         className={
@@ -80,8 +65,11 @@ export default async function OverviewPage({ params, searchParams }: ProjectPage
                 value={formatCompact(e.clicks)}
               >
                 <span className="block truncate">{elementName(e)}</span>
-                <span className="block truncate text-[11px] text-muted-foreground">
-                  {formatCompact(e.people)} people · {formatPercent(e.usageRate)} of viewers
+                <span
+                  className="block truncate text-[11px] text-muted-foreground"
+                  title="Audience includes people with an impression or click"
+                >
+                  {formatCompact(e.people)} clickers · {formatPercent(e.usageRate)} of audience
                 </span>
               </ListRow>
             ))}
@@ -132,7 +120,7 @@ export default async function OverviewPage({ params, searchParams }: ProjectPage
 
         {areas.length > 0 && (
           <ListCard title="Feature areas" href={`${base}/features${q}`} hrefLabel="Features">
-            {areas.slice(0, 5).map((a) => (
+            {areas.map((a) => (
               <ListRow
                 key={a.area}
                 href={`${base}/features${rangeQuery(range, { area: a.area })}`}
@@ -151,25 +139,4 @@ export default async function OverviewPage({ params, searchParams }: ProjectPage
       </div>
     </>
   );
-}
-
-/** Clicks per AI feature area, from the top elements of the period. */
-async function areaClicks(projectId: number, range: Range, insights: Insights) {
-  const elements = await apiFetch<ElementsResponse>(`/api/projects/${projectId}/elements`, {
-    query: { range, limit: 200 } satisfies ElementsQuery,
-  });
-  const totals = new Map<
-    string,
-    { area: string; clicks: number; elements: number; unused: number }
-  >();
-  for (const row of elements.rows) {
-    const area = insights.byId.get(row.id)?.area;
-    if (!area) continue;
-    const t = totals.get(area) ?? { area, clicks: 0, elements: 0, unused: 0 };
-    t.clicks += row.clicks;
-    t.elements += 1;
-    if (row.clicks === 0 && row.viewers > 0) t.unused += 1;
-    totals.set(area, t);
-  }
-  return [...totals.values()].sort((a, b) => b.clicks - a.clicks);
 }

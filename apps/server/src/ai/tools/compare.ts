@@ -1,5 +1,5 @@
 import type { EventType } from '@clicklore/protocol';
-import { select } from '../../clickhouse/client';
+import { msToChTime, select } from '../../clickhouse/client';
 import { EVENT_TYPES, filterSql, METRIC_NAMES, METRICS, type Metric } from './query-events';
 import { compactElements, cut } from './resolve';
 import { defineTool } from './types';
@@ -8,7 +8,6 @@ import {
   previousWindow,
   resolveWindow,
   WINDOW_SQL,
-  type Window,
   windowParams,
 } from './window';
 
@@ -22,7 +21,6 @@ interface Args {
 }
 
 const GROUP_EXPR = { route: 'route', element: 'element_id' } as const;
-const CANDIDATES = 500;
 
 export const comparePeriods = defineTool<Args>({
   name: 'compare_periods',
@@ -46,22 +44,28 @@ export const comparePeriods = defineTool<Args>({
     const current = resolveWindow({ sinceHours: args.hours }, ctx.now);
     const previous = previousWindow(current);
     const filters = filterSql(args);
-    const run = (w: Window, group?: string) =>
-      select<{ g: string | number; n: number }>(
-        ctx.ch,
-        `SELECT ${group ?? "''"} AS g, ${METRICS[args.metric]} AS n
-         FROM events
-         WHERE project_id = {project:UInt32} AND ${WINDOW_SQL} AND ${filters.where.join(' AND ')}
-           ${group === 'element_id' ? 'AND element_id != 0' : ''}
-         GROUP BY g
-         ORDER BY n DESC
-         LIMIT ${CANDIDATES}`,
-        { project: ctx.projectId, ...windowParams(w), ...filters.params },
-        ctx.query,
-      );
-
-    const [now, before] = await Promise.all([run(current), run(previous)]);
-    const totals = { current: now[0]?.n ?? 0, previous: before[0]?.n ?? 0 };
+    const where = `project_id = {project:UInt32} AND ${WINDOW_SQL} AND ${filters.where.join(' AND ')}`;
+    const params = {
+      project: ctx.projectId,
+      ...windowParams({ ...current, start: previous.start }),
+      ...filters.params,
+      split: msToChTime(current.start),
+      limit: args.limit ?? 10,
+    };
+    const metric = METRICS[args.metric];
+    const periodCounts = 'maxIf(n, cur) AS current_n, maxIf(n, NOT cur) AS previous_n';
+    const [row] = await select<{ current_n: number; previous_n: number }>(
+      ctx.ch,
+      `SELECT ${periodCounts}
+       FROM (
+         SELECT ts >= {split:DateTime64(3, 'UTC')} AS cur, ${metric} AS n
+         FROM events WHERE ${where}
+         GROUP BY cur
+       )`,
+      params,
+      ctx.query,
+    );
+    const totals = { current: row?.current_n ?? 0, previous: row?.previous_n ?? 0 };
     const label = `${args.metric} · ${current.label} vs the ${current.label.replace('last ', '')} before`;
     const summary = {
       metric: args.metric,
@@ -72,19 +76,26 @@ export const comparePeriods = defineTool<Args>({
     if (groupBy === 'none') return { label, rows: null, data: summary };
 
     const expr = GROUP_EXPR[groupBy];
-    const [a, b] = await Promise.all([run(current, expr), run(previous, expr)]);
-    const prev = new Map(b.map((r) => [String(r.g), r.n]));
-    const keys = new Set([...a.map((r) => String(r.g)), ...prev.keys()]);
-    const cur = new Map(a.map((r) => [String(r.g), r.n]));
-    const movers = [...keys]
-      .map((key) => ({ key, current: cur.get(key) ?? 0, previous: prev.get(key) ?? 0 }))
-      .sort((x, y) => Math.abs(y.current - y.previous) - Math.abs(x.current - x.previous))
-      .slice(0, args.limit ?? 10);
+    const movers = await select<{ g: string | number; current_n: number; previous_n: number }>(
+      ctx.ch,
+      `SELECT g, ${periodCounts}
+       FROM (
+         SELECT ${expr} AS g, ts >= {split:DateTime64(3, 'UTC')} AS cur, ${metric} AS n
+         FROM events WHERE ${where} ${groupBy === 'element' ? 'AND element_id != 0' : ''}
+         GROUP BY g, cur
+       )
+       GROUP BY g
+       HAVING current_n != previous_n
+       ORDER BY abs(toInt64(current_n) - toInt64(previous_n)) DESC, g
+       LIMIT {limit:UInt32}`,
+      params,
+      ctx.query,
+    );
     const elements =
       groupBy === 'element'
         ? await compactElements(
             ctx,
-            movers.map((m) => Number(m.key)),
+            movers.map((m) => Number(m.g)),
           )
         : null;
     return {
@@ -93,10 +104,10 @@ export const comparePeriods = defineTool<Args>({
       data: {
         ...summary,
         movers: movers.map((m) => ({
-          ...(elements ? { element: elements.get(Number(m.key)) } : { route: cut(m.key) }),
-          current: m.current,
-          previous: m.previous,
-          change: change(m.current, m.previous),
+          ...(elements ? { element: elements.get(Number(m.g)) } : { route: cut(String(m.g)) }),
+          current: m.current_n,
+          previous: m.previous_n,
+          change: change(m.current_n, m.previous_n),
         })),
       },
     };
