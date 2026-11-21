@@ -3,7 +3,7 @@ import { PageHeader } from '@/components/page-header';
 import { InstallSnippets } from '@/components/settings/install-snippets';
 import { LiveStatus } from '@/components/settings/live-status';
 import { IngestKey, OriginsEditor, ProjectNameForm } from '@/components/settings/project-forms';
-import { PUBLIC_API_URL } from '@/lib/api';
+import { publicApiUrl } from '@/lib/api';
 import type { ProjectPageProps } from '@/lib/params';
 import { getProjectContext } from '@/lib/project';
 
@@ -25,7 +25,7 @@ export default async function SettingsPage({ params }: ProjectPageProps) {
           title="Install"
           description="Pick your stack. The SDK is about 12 KB, has no dependencies and starts capturing immediately."
         >
-          <InstallSnippets projectKey={project.key} host={PUBLIC_API_URL} />
+          <InstallSnippets projectKey={project.key} host={await publicApiUrl()} />
         </SettingsSection>
 
         <SettingsSection

@@ -10,9 +10,24 @@ export interface AiConfig {
   model: string;
   /** Token budget per project per UTC day (input + output). */
   dailyTokenLimit: number;
+  /** Token budget per workspace per UTC day, across all its projects. */
+  workspaceDailyTokenLimit: number;
+  /** Token budget for the whole instance per UTC day: the hard ceiling on provider spend. */
+  instanceDailyTokenLimit: number;
 }
 
+/**
+ * Who may create an account (each signup gets its own workspace):
+ * - `first-user`: only while the instance has no users, so the first person becomes the owner;
+ * - `open`: anyone who can reach the dashboard;
+ * - `closed`: nobody (accounts come from another path, e.g. invites).
+ */
+export const SIGNUP_MODES = ['first-user', 'open', 'closed'] as const;
+export type SignupMode = (typeof SIGNUP_MODES)[number];
+
 export interface Config {
+  /** NODE_ENV=production: refuses built-in credentials and local origins (see `checkProduction`). */
+  production: boolean;
   port: number;
   host: string;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
@@ -35,7 +50,12 @@ export interface Config {
    * leave it on for one of them only.
    */
   backgroundJobs: boolean;
+  signupMode: SignupMode;
+  /** Projects one workspace may hold; each project brings its own AI allowance. */
+  maxProjectsPerWorkspace: number;
   ai: AiConfig;
+  /** Accepted but risky settings, logged at startup. */
+  warnings: string[];
 }
 
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
@@ -47,7 +67,9 @@ export class ConfigError extends Error {
 type Env = Record<string, string | undefined>;
 
 export function loadConfig(env: Env = process.env): Config {
-  return {
+  const production = env.NODE_ENV === 'production';
+  const config: Config = {
+    production,
     port: int(env, 'PORT', 7001, 1, 65535),
     host: str(env, 'HOST', '127.0.0.1'),
     logLevel: oneOf(env, 'LOG_LEVEL', LOG_LEVELS, 'info'),
@@ -64,17 +86,106 @@ export function loadConfig(env: Env = process.env): Config {
       'postgresql://clicklore:clicklore@localhost:7543/clicklore',
     ),
     webOrigin: origin(env, 'WEB_ORIGIN', 'http://localhost:7002'),
-    cookieSecure: bool(env, 'COOKIE_SECURE', false),
+    // Secure by default in production; plain-HTTP installs opt out explicitly (see below).
+    cookieSecure: bool(env, 'COOKIE_SECURE', production),
     trustProxy: trustProxy(env, 'TRUST_PROXY'),
     sdkBundlePath: env.SDK_BUNDLE_PATH || undefined,
     backgroundJobs: bool(env, 'BACKGROUND_JOBS', true),
+    // Development keeps open signup (tests and e2e create accounts freely).
+    signupMode: oneOf(env, 'SIGNUP_MODE', SIGNUP_MODES, production ? 'first-user' : 'open'),
+    maxProjectsPerWorkspace: int(env, 'MAX_PROJECTS_PER_WORKSPACE', 20, 1, 10_000),
     ai: {
       apiKey: fireworksKey(env),
       baseUrl: url(env, 'FIREWORKS_BASE_URL', 'https://api.fireworks.ai/inference/v1'),
       model: str(env, 'AI_MODEL', 'accounts/fireworks/models/deepseek-v4p1-flash'),
       dailyTokenLimit: int(env, 'AI_DAILY_TOKEN_LIMIT', 2_000_000, 1_000, 1_000_000_000),
+      workspaceDailyTokenLimit: int(
+        env,
+        'AI_WORKSPACE_DAILY_TOKEN_LIMIT',
+        5_000_000,
+        1_000,
+        1_000_000_000,
+      ),
+      instanceDailyTokenLimit: int(
+        env,
+        'AI_INSTANCE_DAILY_TOKEN_LIMIT',
+        20_000_000,
+        1_000,
+        10_000_000_000,
+      ),
     },
+    warnings: [],
   };
+  if (production) checkProduction(env, config);
+  return config;
+}
+
+/** Credentials that ship in the repo (dev infra, .env.example) or look like an unedited template. */
+const BUILT_IN_PASSWORDS = new Set(['clicklore', 'password', 'postgres', 'default', '']);
+const PLACEHOLDER = /change[-_]?me|replace[-_]?me|^<.*>$/i;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0']);
+
+function unsafePassword(value: string): boolean {
+  return BUILT_IN_PASSWORDS.has(value.toLowerCase()) || PLACEHOLDER.test(value);
+}
+
+/**
+ * Production refuses to start on development defaults: a server reachable from the internet with
+ * the documented database passwords, or a dashboard origin that browsers never use, is a
+ * misconfiguration, not a choice. Every message names the variable to set.
+ */
+function checkProduction(env: Env, config: Config): void {
+  const problems: string[] = [];
+
+  if (!env.CLICKHOUSE_PASSWORD) {
+    problems.push('CLICKHOUSE_PASSWORD is not set (generate one: openssl rand -hex 32)');
+  } else if (unsafePassword(config.clickhouse.password)) {
+    problems.push('CLICKHOUSE_PASSWORD is a built-in default or placeholder; set a real password');
+  }
+
+  if (!env.DATABASE_URL) {
+    problems.push(
+      'DATABASE_URL is not set (postgresql://USER:PASSWORD@HOST:5432/DB, with a generated password)',
+    );
+  } else {
+    const password = decodeURIComponent(new URL(config.databaseUrl).password);
+    if (unsafePassword(password)) {
+      problems.push(
+        'DATABASE_URL uses a built-in default or placeholder password; set a real Postgres password',
+      );
+    }
+  }
+
+  if (!env.WEB_ORIGIN) {
+    problems.push(
+      'WEB_ORIGIN is not set (the public dashboard origin, e.g. https://clicklore.example.com)',
+    );
+  } else {
+    const web = new URL(config.webOrigin);
+    if (LOCAL_HOSTS.has(web.hostname)) {
+      problems.push(
+        `WEB_ORIGIN is ${config.webOrigin}; set it to the origin browsers use for the dashboard`,
+      );
+    } else if (web.protocol === 'http:' && config.cookieSecure) {
+      problems.push(
+        `WEB_ORIGIN is plain http (${config.webOrigin}), where browsers drop Secure cookies: serve ` +
+          'the dashboard over https, or set COOKIE_SECURE=false for a plain-HTTP LAN install',
+      );
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new ConfigError(
+      `Refusing to start in production (NODE_ENV=production):\n${problems.map((p) => `  - ${p}`).join('\n')}`,
+    );
+  }
+
+  if (!config.cookieSecure) {
+    config.warnings.push(
+      'COOKIE_SECURE=false in production: session cookies travel over plain HTTP and can be ' +
+        'stolen on the network. Use this only on a trusted LAN; put the dashboard behind HTTPS otherwise.',
+    );
+  }
 }
 
 /** Local dev convenience: a gitignored key file at the repo root, used only outside production. */

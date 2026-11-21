@@ -7,8 +7,28 @@ import { loginHref, PATH_HEADER } from './login';
 /** Base URL of the Clicklore API as seen from the Next.js server (read at runtime). */
 export const API_URL = process.env.CLICKLORE_API_URL ?? 'http://localhost:7001';
 
-/** Public ingest host used in install snippets (what browsers will call). */
-export const PUBLIC_API_URL = process.env.CLICKLORE_PUBLIC_URL ?? API_URL;
+const HOST = /^[a-z0-9.-]+(?::\d{1,5})?$|^\[[0-9a-f:.]+\](?::\d{1,5})?$/i;
+
+/**
+ * Base URL that install snippets point browsers at (`/sdk/clicklore.js`, `/v1/b`):
+ * `CLICKLORE_PUBLIC_URL` when set, otherwise the dashboard's own origin as the browser reached it,
+ * since the dashboard serves `/sdk` and `/v1` on its origin (itself, or via the reverse proxy).
+ * Never `CLICKLORE_API_URL`: that is the server-side address (e.g. `http://server:7001` in Docker),
+ * which browsers cannot reach.
+ */
+export async function publicApiUrl(): Promise<string> {
+  const configured = process.env.CLICKLORE_PUBLIC_URL?.trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  const incoming = await headers();
+  // A proxy in front (Caddy) sets X-Forwarded-Host/Proto; Next fills them in when serving directly.
+  const host = firstValue(incoming.get('x-forwarded-host')) ?? firstValue(incoming.get('host'));
+  const proto = firstValue(incoming.get('x-forwarded-proto')) === 'https' ? 'https' : 'http';
+  return host && HOST.test(host) ? `${proto}://${host}` : API_URL;
+}
+
+function firstValue(header: string | null): string | undefined {
+  return header?.split(',')[0]?.trim() || undefined;
+}
 
 type QueryValue = string | number | boolean | null | undefined;
 

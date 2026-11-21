@@ -1,8 +1,8 @@
 import type { Project, Role } from '@clicklore/protocol/api';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, count, eq, inArray } from 'drizzle-orm';
 import { newProjectKey } from '../auth/tokens';
 import type { Db } from '../db/client';
-import { memberships, type ProjectRow, projects } from '../db/schema';
+import { memberships, type ProjectRow, projects, workspaces } from '../db/schema';
 
 export interface ProjectAccess {
   project: Project;
@@ -53,12 +53,28 @@ export class ProjectService {
     return rows.map((r) => r.id);
   }
 
-  async create(workspaceId: string, name: string): Promise<Project> {
-    const [row] = await this.db
-      .insert(projects)
-      .values({ workspaceId, name, key: newProjectKey() })
-      .returning();
-    return toProject(row!);
+  /**
+   * Creates a project, or returns null when the workspace already holds `maxProjects`. The
+   * workspace row is locked for the count and insert, so concurrent creates cannot exceed it.
+   */
+  async create(workspaceId: string, name: string, maxProjects: number): Promise<Project | null> {
+    return this.db.transaction(async (tx) => {
+      await tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId))
+        .for('update');
+      const [counted] = await tx
+        .select({ n: count() })
+        .from(projects)
+        .where(eq(projects.workspaceId, workspaceId));
+      if ((counted?.n ?? 0) >= maxProjects) return null;
+      const [row] = await tx
+        .insert(projects)
+        .values({ workspaceId, name, key: newProjectKey() })
+        .returning();
+      return toProject(row!);
+    });
   }
 
   async update(

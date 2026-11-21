@@ -28,10 +28,16 @@ const copy: Record<Mode, { title: string; subtitle: string; cta: string }> = {
 export function AuthForm({
   mode,
   next,
+  signupOpen = true,
+  bootstrap = false,
 }: {
   mode: Mode;
   /** where to go after signing in: a same-origin path, already validated by the page */
   next: string | null;
+  /** whether the server accepts new accounts (hides the signup link on the login page) */
+  signupOpen?: boolean;
+  /** no account exists yet: signing up creates the server's owner */
+  bootstrap?: boolean;
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
@@ -63,7 +69,14 @@ export function AuthForm({
     }
   }
 
-  const c = copy[mode];
+  const c =
+    mode === 'signup' && bootstrap
+      ? {
+          ...copy.signup,
+          title: 'Create the owner account',
+          subtitle: 'This Clicklore server has no accounts yet. The first one becomes its owner.',
+        }
+      : copy[mode];
   return (
     <div className="rounded-xl border bg-card/80 p-6 shadow-sm backdrop-blur-sm">
       <div className="mb-6 space-y-1 text-center">
@@ -99,7 +112,19 @@ export function AuthForm({
         </Button>
       </form>
       <p className="mt-6 text-center text-sm text-muted-foreground">
-        {mode === 'login' ? (
+        {mode === 'login' && bootstrap ? (
+          <>
+            No account exists yet.{' '}
+            <Link
+              href={withNext('/signup', next)}
+              className="font-medium text-foreground hover:underline"
+            >
+              Create the owner account
+            </Link>
+          </>
+        ) : mode === 'login' && !signupOpen ? (
+          'New accounts are created by the server administrator.'
+        ) : mode === 'login' ? (
           <>
             New to Clicklore?{' '}
             <Link

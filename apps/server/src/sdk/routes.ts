@@ -14,6 +14,13 @@ export async function sdkRoutes(
 ): Promise<void> {
   const bundlePath = opts.bundlePath ?? resolveBundlePath();
   let cache: { mtimeMs: number; body: Buffer } | null = null;
+  // Said once at startup rather than discovered when a pasted snippet silently does nothing.
+  await stat(bundlePath).catch(() =>
+    app.log.warn(
+      { bundlePath },
+      'SDK bundle not found: /sdk/clicklore.js answers 503 until it exists (set SDK_BUNDLE_PATH)',
+    ),
+  );
 
   app.get('/sdk/clicklore.js', async (_request, reply) => {
     reply.header('access-control-allow-origin', '*');
@@ -42,7 +49,7 @@ export async function sdkRoutes(
 function resolveBundlePath(): string {
   // `@clicklore/browser` resolves to `src/index.ts` in the workspace and `dist/index.js` when
   // published; either way the package root is one level up. Production deployments without the
-  // workspace should set SDK_BUNDLE_PATH.
+  // workspace set SDK_BUNDLE_PATH (the Docker image does).
   try {
     const entry = createRequire(import.meta.url).resolve('@clicklore/browser');
     return join(resolve(dirname(entry), '..'), 'dist', 'clicklore.js');

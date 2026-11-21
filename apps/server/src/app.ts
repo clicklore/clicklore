@@ -97,8 +97,10 @@ export async function buildApp(
       'clickhouse write failed',
     ),
   );
-  const auth = new AuthService(pg.db, (error) =>
-    app.log.error({ err: error }, 'session purge failed'),
+  const auth = new AuthService(
+    pg.db,
+    (error) => app.log.error({ err: error }, 'session purge failed'),
+    config.signupMode,
   );
   const authenticator = new Authenticator(auth, config.cookieSecure);
   const projects = new ProjectService(pg.db);
@@ -146,7 +148,13 @@ export async function buildApp(
   await app.register(async (scope) =>
     authRoutes(scope, { auth, authenticator, throttle: options.loginThrottle }),
   );
-  const projectDeps = { ch, authenticator, projects, keys };
+  const projectDeps = {
+    ch,
+    authenticator,
+    projects,
+    keys,
+    maxProjectsPerWorkspace: config.maxProjectsPerWorkspace,
+  };
   await app.register(async (scope) => projectRoutes(scope, projectDeps));
   // Every `/api/projects/:id/...` route lives in this scope: the tenant gate runs before each
   // handler (`requireProjectScope` rejects such routes registered anywhere else).

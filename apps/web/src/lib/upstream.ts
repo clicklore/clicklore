@@ -20,6 +20,15 @@ const SKIP_REQUEST = new Set([
   'host',
   'content-length',
 ]);
+/**
+ * Client-IP and forwarding headers are never passed on: they come from the browser (or are filled
+ * in by Next from it) and are trivially spoofed. The API sees this Next server as the client, so
+ * with `TRUST_PROXY=false` nobody can pick their own rate-limit bucket through this path. The
+ * production topology routes `/api`, `/v1`, `/sdk` and `/stream` around Next (see the Caddyfile),
+ * where the proxy in front sets the real client IP.
+ */
+const FORWARDING =
+  /^(?:x-forwarded-.+|forwarded|x-real-ip|x-client-ip|true-client-ip|cf-connecting-ip|fastly-client-ip|x-cluster-client-ip)$/;
 /** fetch decodes compressed bodies, so the encoding and length headers no longer apply. */
 const SKIP_RESPONSE = new Set([...SKIP_REQUEST, 'content-encoding', 'set-cookie']);
 
@@ -39,10 +48,7 @@ export async function forwardToApi(
   path: string,
   options: ForwardOptions = {},
 ): Promise<Response> {
-  const headers = new Headers();
-  request.headers.forEach((value, name) => {
-    if (!SKIP_REQUEST.has(name) && !name.startsWith('x-middleware-')) headers.set(name, value);
-  });
+  const headers = forwardedRequestHeaders(request.headers);
   const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
 
   let upstream: Response;
@@ -80,6 +86,16 @@ export async function forwardToApi(
     statusText: upstream.statusText,
     headers: responseHeaders,
   });
+}
+
+/** The request headers sent upstream: end-to-end headers minus anything describing the client. */
+export function forwardedRequestHeaders(incoming: Headers): Headers {
+  const headers = new Headers();
+  incoming.forEach((value, name) => {
+    if (SKIP_REQUEST.has(name) || name.startsWith('x-middleware-') || FORWARDING.test(name)) return;
+    headers.set(name, value);
+  });
+  return headers;
 }
 
 export function apiErrorResponse(status: number, code: string, message: string): Response {

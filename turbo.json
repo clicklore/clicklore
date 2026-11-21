@@ -15,6 +15,8 @@
     "WEB_ORIGIN",
     "COOKIE_SECURE",
     "TRUST_PROXY",
+    "SIGNUP_MODE",
+    "MAX_PROJECTS_PER_WORKSPACE",
     "SDK_BUNDLE_PATH",
     "CLICKLORE_*",
     "VITE_*"

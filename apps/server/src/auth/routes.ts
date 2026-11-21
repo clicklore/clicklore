@@ -5,6 +5,7 @@ import { asBody, requiredEmail, requiredSecret, requiredString } from '../http/v
 import type { Authenticator } from './authenticator';
 import { LoginThrottle } from './login-throttle';
 import { type AuthService, normalizeEmail } from './service';
+import type { SignupState } from './signup';
 
 export interface AuthDeps {
   auth: AuthService;
@@ -24,6 +25,12 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
       throw tooManyRequests('Too many attempts, try again in a few minutes');
     }
   };
+
+  // Public: the dashboard's signup and login pages read it to hide or explain signup.
+  app.get('/api/auth/signup', async (_request, reply) => {
+    const state: SignupState = await auth.signupState();
+    return reply.header('cache-control', 'no-store').send(state);
+  });
 
   app.post('/api/auth/signup', async (request, reply) => {
     const body = asBody(request.body);

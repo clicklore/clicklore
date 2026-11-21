@@ -1,0 +1,37 @@
+# Clicklore behind Caddy: automatic HTTPS for {$DOMAIN} (set in .env, see docs/self-hosting.md).
+#
+#   browser ──https──► caddy ─┬─ /api/* /v1/* /sdk/*  ──► server:7001 (Fastify)
+#                             ├─ /stream/*             ──► server:7001 as /api/* (event streams)
+#                             └─ everything else       ──► web:7002 (Next.js dashboard)
+#
+# The API paths skip Next.js so Fastify sees the browser as exactly one proxy hop away
+# (TRUST_PROXY=1 on the server): per-IP login throttling and ingest rate limits then apply per
+# client instead of to the whole instance. Caddy trusts no proxy in front of it (no
+# `trusted_proxies`), so it replaces any client-sent X-Forwarded-For/-Proto/-Host instead of
+# appending to them; the explicit header_up below states that for X-Forwarded-For.
+#
+# Let's Encrypt needs ports 80 and 443 reachable and DNS for {$DOMAIN} pointing at this host.
+# To get certificate expiry mail, add a global block at the top: { email you@example.com }
+
+{$DOMAIN} {
+	@api path /api/* /v1/* /sdk/*
+	handle @api {
+		reverse_proxy server:7001 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	# The dashboard opens its live view and assistant answers at /stream/<api path>. Server-sent
+	# events must not be buffered: flush every write.
+	handle_path /stream/* {
+		rewrite * /api{path}
+		reverse_proxy server:7001 {
+			header_up X-Forwarded-For {remote_host}
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy web:7002
+	}
+}

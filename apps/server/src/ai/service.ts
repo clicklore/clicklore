@@ -8,7 +8,7 @@ import {
   type StreamEvent,
 } from './model';
 import type { TokenUsage } from './pricing';
-import type { AiPurpose, AiUsage } from './usage';
+import type { AiPurpose, AiUsage, Reservation } from './usage';
 
 export interface CallMeta {
   projectId: number;
@@ -44,8 +44,9 @@ export function aiHttpError(error: unknown): HttpError {
 }
 
 /**
- * The single entry point for model calls: refuses when AI is not configured, and records every
- * call (success or failure) for usage accounting.
+ * The single entry point for model calls: refuses when AI is not configured, reserves budget
+ * before every call (429 `ai_budget_exceeded` when a daily budget is used up) and settles every
+ * call (success, failure or abandoned stream) to its real or estimated usage.
  */
 export class AiService {
   constructor(
@@ -68,6 +69,7 @@ export class AiService {
     return this.client;
   }
 
+  /** Early refusal before starting work; the reservation inside each call is what enforces. */
   async assertWithinBudget(projectId: number): Promise<void> {
     this.requireEnabled();
     await this.usage.assertWithinBudget(projectId);
@@ -79,37 +81,49 @@ export class AiService {
 
   async complete(meta: CallMeta, request: ChatRequest): Promise<Accounted<ChatResult>> {
     const client = this.requireEnabled();
+    const reservation = await this.reserve(meta, client.model, request);
     const started = performance.now();
+    let result: ChatResult;
     try {
-      const result = await client.chat(request);
-      const costUsd = await this.record(meta, client.model, result, true);
-      return { value: result, costUsd };
+      result = await client.chat(request);
     } catch (error) {
-      await this.recordFailure(meta, client.model, started, estimateUsage(request, ''));
+      await this.settleFailure(reservation, client.model, started, estimateUsage(request, ''));
       throw error;
     }
+    const costUsd = await this.settle(reservation, client.model, result);
+    return { value: result, costUsd };
   }
 
-  /** Like `client.stream`, recording usage when the stream ends (or fails). */
+  /** Like `client.stream`, settling usage when the stream ends, fails or is abandoned. */
   async *stream(
     meta: CallMeta,
     request: ChatRequest,
   ): AsyncGenerator<StreamEvent & { costUsd?: number }> {
     const client = this.requireEnabled();
+    const reservation = await this.reserve(meta, client.model, request);
     const started = performance.now();
     let streamed = '';
+    let settled = false;
     try {
       for await (const event of client.stream(request)) {
         if (event.type === 'done') {
-          yield { ...event, costUsd: await this.record(meta, client.model, event.result, true) };
+          settled = true;
+          yield { ...event, costUsd: await this.settle(reservation, client.model, event.result) };
         } else {
           streamed += event.text;
           yield event;
         }
       }
-    } catch (error) {
-      await this.recordFailure(meta, client.model, started, estimateUsage(request, streamed));
-      throw error;
+    } finally {
+      // failed, or the consumer stopped reading: count what the provider may still bill
+      if (!settled) {
+        await this.settleFailure(
+          reservation,
+          client.model,
+          started,
+          estimateUsage(request, streamed),
+        );
+      }
     }
   }
 
@@ -122,29 +136,41 @@ export class AiService {
     };
   }
 
-  private record(meta: CallMeta, model: string, result: ChatResult, ok: boolean): Promise<number> {
-    return this.usage.record({ ...meta, model, usage: result.usage, ms: result.ms, ok });
+  /** Reserves the prompt plus the whole output allowance. */
+  private reserve(meta: CallMeta, model: string, request: ChatRequest): Promise<Reservation> {
+    return this.usage.reserve(meta.projectId, meta.purpose, model, {
+      ...estimateUsage(request, ''),
+      outputTokens: request.maxTokens,
+    });
   }
 
-  private async recordFailure(
-    meta: CallMeta,
+  private settle(reservation: Reservation, model: string, result: ChatResult): Promise<number> {
+    return this.usage.settle(reservation, { model, usage: result.usage, ms: result.ms, ok: true });
+  }
+
+  private async settleFailure(
+    reservation: Reservation,
     model: string,
     started: number,
     usage: TokenUsage,
   ): Promise<void> {
+    // If this fails too, the reservation stays counted at its estimate: errs on the safe side.
     await this.usage
-      .record({ ...meta, model, usage, ms: Math.round(performance.now() - started), ok: false })
+      .settle(reservation, { model, usage, ms: Math.round(performance.now() - started), ok: false })
       .catch(() => undefined);
   }
 }
 
 /**
- * Failed, timed-out and cancelled calls report no usage, but the provider may still bill the
- * prompt and whatever was generated, so they count against the budget at ~4 characters a token.
+ * The prompt at ~4 characters a token, plus `output` generated so far. Reservations add the full
+ * output allowance on top. Failed, timed-out and cancelled calls report no usage, but the provider
+ * may still bill the prompt and whatever was generated, so they are settled to this estimate.
  */
-function estimateUsage(request: ChatRequest, output: string): TokenUsage {
+export function estimateUsage(request: ChatRequest, output: string): TokenUsage {
   const prompt =
-    JSON.stringify(request.messages).length + JSON.stringify(request.tools ?? []).length;
+    JSON.stringify(request.messages).length +
+    JSON.stringify(request.tools ?? []).length +
+    JSON.stringify(request.schema ?? null).length;
   return {
     inputTokens: Math.ceil(prompt / 4),
     cachedTokens: 0,

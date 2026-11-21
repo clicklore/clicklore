@@ -2,7 +2,7 @@ import type { Project, ProjectsResponse, ProjectWithStatus } from '@clicklore/pr
 import type { FastifyInstance } from 'fastify';
 import type { Authenticator } from '../auth/authenticator';
 import type { ClickHouseClient } from '../clickhouse/client';
-import { badRequest, forbidden } from '../http/errors';
+import { badRequest, conflict, forbidden } from '../http/errors';
 import { asBody, optionalString, requiredString } from '../http/validate';
 import { isValidOriginEntry } from '../ingest/origins';
 import type { ProjectKeyCache } from '../ingest/project-keys';
@@ -15,6 +15,8 @@ export interface ProjectDeps {
   authenticator: Authenticator;
   projects: ProjectService;
   keys: ProjectKeyCache;
+  /** each project brings its own AI allowance, so their number is capped */
+  maxProjectsPerWorkspace: number;
 }
 
 const MAX_ORIGINS = 50;
@@ -41,7 +43,14 @@ export async function projectRoutes(app: FastifyInstance, deps: ProjectDeps): Pr
     if (!target || !allowed.includes(target)) {
       throw forbidden('You need to be an owner or admin of the workspace to create projects');
     }
-    return reply.status(201).send(await withOneStatus(ch, await projects.create(target, name)));
+    const created = await projects.create(target, name, deps.maxProjectsPerWorkspace);
+    if (!created) {
+      throw conflict(
+        `This workspace already has ${deps.maxProjectsPerWorkspace} projects, the most this server allows (MAX_PROJECTS_PER_WORKSPACE).`,
+        'project_limit_reached',
+      );
+    }
+    return reply.status(201).send(await withOneStatus(ch, created));
   });
 }
 

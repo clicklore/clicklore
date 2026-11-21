@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import type { NextConfig } from 'next';
 
 /**
@@ -16,6 +17,10 @@ const CSP = [
 // `/api/*`, `/v1/*` and `/sdk/*` reach the API through route handlers (src/app/{api,v1,sdk}) that
 // read CLICKLORE_API_URL at runtime; rewrites here would freeze it at build time.
 const nextConfig: NextConfig = {
+  // A self-contained server (`.next/standalone`) for the Docker image. Tracing starts at the
+  // monorepo root so workspace packages and hoisted dependencies are included.
+  output: 'standalone',
+  outputFileTracingRoot: fileURLToPath(new URL('../..', import.meta.url)),
   reactStrictMode: true,
   poweredByHeader: false,
   agentRules: false,

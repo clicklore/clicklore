@@ -31,6 +31,20 @@ Open http://localhost:7002 and sign in with `demo@clicklore.dev` / `clicklore-de
 AI features are off until the server has a Fireworks API key (`FIREWORKS_API_KEY`, see
 `apps/server/.env.example`).
 
+## Self-hosting
+
+One machine with Docker: Caddy (automatic HTTPS), the server, the dashboard, ClickHouse and
+Postgres.
+
+```bash
+cp .env.example .env      # set DOMAIN and two generated passwords
+docker compose up -d --build
+```
+
+Then open `https://<DOMAIN>`; the first account you create becomes the owner and signup closes.
+[docs/self-hosting.md](docs/self-hosting.md) covers requirements, every setting, upgrades,
+backups (both databases together) and the optional AI features.
+
 ## Add it to an app
 
 Script tag (any site):
