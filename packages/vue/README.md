@@ -29,8 +29,7 @@ app.mount('#app');
 
 If you already use Vue Router 4 or newer, call `app.use(router)` first and add `router` to the
 Clicklore options. Omit it or set `trackRoutes: false` to use the SDK's path heuristics.
-Vue Router is optional at runtime. The current declarations require `vue-router` when your
-TypeScript project checks dependency declarations with `skipLibCheck: false`.
+Vue Router is optional, including when TypeScript checks dependency declarations.
 The plugin skips SSR and removes its router hook and user watcher at unmount in Vue 3.5+.
 
 `user` takes a ref, computed or getter of `{ id, traits? } | null` and keeps the SDK in sync: a
