@@ -9,6 +9,8 @@ const NUMERIC = /^\d+$/;
 const HEX = /^[0-9a-f]{12,}$/i;
 /** nanoid / cuid / base62 ids: long, mixes digits and letters, no word separators. */
 const OPAQUE = /^(?=.*\d)(?=.*[a-z])[a-z0-9_-]{16,}$/i;
+const JWT = /^ey[\w-]{6,}(?:\.[\w-]*){2,4}$/;
+const EMAIL = /[^/@]+@[^/@]+/;
 /** Prefixed ids such as `cl_x8f2k`, `prj_123`, `usr-9a8b7c`. */
 const PREFIXED = /^[a-z]{2,6}[_-](?=.*\d)[a-z0-9]{4,}$/i;
 
@@ -18,7 +20,9 @@ export function isIdSegment(segment: string): boolean {
     isUuid(segment) ||
     HEX.test(segment) ||
     OPAQUE.test(segment) ||
-    PREFIXED.test(segment)
+    PREFIXED.test(segment) ||
+    JWT.test(segment) ||
+    EMAIL.test(segment)
   );
 }
 

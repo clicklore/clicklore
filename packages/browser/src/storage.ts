@@ -12,9 +12,6 @@ export function createStore(prefix: string): KeyValueStore {
   const memory = new Map<string, string>();
   let backend: Storage | null = null;
   try {
-    const probe = `${prefix}_probe`;
-    window.localStorage.setItem(probe, '1');
-    window.localStorage.removeItem(probe);
     backend = window.localStorage;
   } catch {
     backend = null;
@@ -33,7 +30,7 @@ export function createStore(prefix: string): KeyValueStore {
       try {
         backend?.setItem(k(key), value);
       } catch {
-        // quota exceeded: the in-memory copy still serves this page
+        backend = null;
       }
     },
     remove(key) {
@@ -41,7 +38,7 @@ export function createStore(prefix: string): KeyValueStore {
       try {
         backend?.removeItem(k(key));
       } catch {
-        // ignore
+        backend = null;
       }
     },
   };
@@ -53,7 +50,6 @@ export function readJson<T>(store: KeyValueStore, key: string): T | null {
   try {
     return JSON.parse(raw) as T;
   } catch {
-    store.remove(key);
     return null;
   }
 }

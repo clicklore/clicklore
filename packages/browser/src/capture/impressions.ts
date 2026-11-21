@@ -1,6 +1,7 @@
 import { LIMITS } from '@clicklore/protocol';
 import type { Ctx, Module } from '../context';
 import { isIgnored } from '../elements';
+import { safe } from '../safe';
 
 /** Fraction of an element that must be on screen to count as seen. */
 const VISIBLE_RATIO = 0.5;
@@ -30,12 +31,13 @@ export const impressions: Module = (ctx: Ctx) => {
     for (const entry of entries) {
       if (!entry.isIntersecting || entry.intersectionRatio < VISIBLE_RATIO) continue;
       io.unobserve(entry.target);
+      if (isIgnored(entry.target)) continue;
       if (seen.size + reported.size >= LIMITS.maxImpressionsPerEvent) continue;
       seen.set(entry.target, ctx.ref(entry.target).el);
     }
   }
 
-  const io = new IntersectionObserver(onEntries, { threshold: VISIBLE_RATIO });
+  const io = new IntersectionObserver(safe(onEntries), { threshold: VISIBLE_RATIO });
 
   function observe(el: Element) {
     if (observed.has(el) || isIgnored(el)) return;
@@ -68,13 +70,15 @@ export const impressions: Module = (ctx: Ctx) => {
     if (els.length > 0) ctx.emit({ t: 'im', els });
   }
 
-  const mo = new MutationObserver((records) => {
-    for (const record of records) {
-      for (const node of record.addedNodes) if (node instanceof Element) pending.push(node);
-    }
-    if (pending.length > 0 && scanTimer === null)
-      scanTimer = setTimeout(flushPending, SCAN_DELAY_MS);
-  });
+  const mo = new MutationObserver(
+    safe((records: MutationRecord[]) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) if (node instanceof Element) pending.push(node);
+      }
+      if (pending.length > 0 && scanTimer === null)
+        scanTimer = setTimeout(safe(flushPending), SCAN_DELAY_MS);
+    }),
+  );
 
   ctx.onPage({
     start() {

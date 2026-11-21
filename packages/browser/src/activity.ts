@@ -1,4 +1,5 @@
-import type { Activity } from './context';
+import { type Activity, listen } from './context';
+import { safe } from './safe';
 
 /** One open watch window: did anything happen while it was open? */
 interface WatchWindow {
@@ -12,11 +13,10 @@ interface WatchWindow {
 export function createActivity(doc: Document): Activity & { dispose(): void } {
   const open = new Set<WatchWindow>();
   let observer: MutationObserver | null = null;
-  const signal = () => {
+  let offs: Array<() => void> = [];
+  const signal = safe(() => {
     for (const w of open) w.active = true;
-  };
-  // Not `selectionchange`: clicking text moves the caret asynchronously, which is not a reaction.
-  const events = ['focusin', 'scroll'] as const;
+  });
 
   function start() {
     if (observer) return;
@@ -27,16 +27,16 @@ export function createActivity(doc: Document): Activity & { dispose(): void } {
       attributes: true,
       characterData: true,
     });
-    for (const type of events) doc.addEventListener(type, signal, true);
-    doc.defaultView?.addEventListener('blur', signal);
+    // Clicking text moves the caret asynchronously, so selection changes don't count.
+    offs = [listen(doc, 'focusin', signal), listen(doc, 'scroll', signal)];
+    if (doc.defaultView) offs.push(listen(doc.defaultView, 'blur', signal, { capture: false }));
   }
 
   function stop() {
     if (!observer) return;
     observer.disconnect();
     observer = null;
-    for (const type of events) doc.removeEventListener(type, signal, true);
-    doc.defaultView?.removeEventListener('blur', signal);
+    for (const off of offs.splice(0)) off();
   }
 
   return {
@@ -45,12 +45,12 @@ export function createActivity(doc: Document): Activity & { dispose(): void } {
       const w: WatchWindow = { active: false };
       open.add(w);
       start();
-      const finish = () => {
+      const finish = safe(() => {
         if (!open.delete(w)) return;
         clearTimeout(timer);
         if (open.size === 0) stop();
         done(w.active);
-      };
+      });
       const timer = setTimeout(finish, ms);
       return finish;
     },

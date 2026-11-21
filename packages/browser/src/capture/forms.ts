@@ -1,5 +1,6 @@
 import { type Ctx, type ElementRef, listen, type Module } from '../context';
 import { isIgnored } from '../elements';
+import { safe } from '../safe';
 
 const FIELD =
   'input:not([type=hidden]),textarea,select,[contenteditable=""],[contenteditable=true]';
@@ -38,6 +39,7 @@ export const forms: Module = (ctx: Ctx) => {
   }
 
   function fieldError(field: Element) {
+    if (isIgnored(field)) return;
     const ref = ctx.ref(field);
     if (invalid.has(ref.el)) return;
     invalid.add(ref.el);
@@ -45,9 +47,12 @@ export const forms: Module = (ctx: Ctx) => {
   }
 
   function checkAriaInvalid(scope: ParentNode) {
-    setTimeout(() => {
-      for (const field of scope.querySelectorAll('[aria-invalid="true"]')) fieldError(field);
-    }, ARIA_INVALID_DELAY_MS);
+    setTimeout(
+      safe(() => {
+        for (const field of scope.querySelectorAll('[aria-invalid="true"]')) fieldError(field);
+      }),
+      ARIA_INVALID_DELAY_MS,
+    );
   }
 
   ctx.onPage({

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { defineConfig } from 'tsdown';
+import { LIMITS } from '../protocol/src/wire.ts';
 
 // From package.json itself: `npm_package_version` is only set when the build runs as a script.
 const pkg = readFileSync(new URL('./package.json', import.meta.url), 'utf8');
@@ -23,7 +24,10 @@ export default defineConfig([
     globalName: 'clicklore',
     platform: 'browser',
     target: 'es2022',
-    minify: true,
+    minify: {
+      // These properties belong to the internal wire limits object, never application config.
+      mangleProps: { include: new RegExp(`^(${Object.keys(LIMITS).join('|')})$`) },
+    },
     clean: false,
     outputOptions: { entryFileNames: '[name].js' },
     define,

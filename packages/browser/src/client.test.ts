@@ -44,6 +44,7 @@ class FakeIntersectionObserver {
 }
 
 const clients: Client[] = [];
+const retryKey = 'cl_q_cl_test';
 
 function setup(config: Partial<ClickloreConfig> = {}, beaconAccepted = true) {
   const sent: Batch[] = [];
@@ -124,6 +125,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const c of clients.splice(0)) c.stop();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   window.fetch = originalFetch;
   delete (document as { visibilityState?: unknown }).visibilityState;
@@ -132,6 +134,7 @@ afterEach(() => {
 
 describe('consent and opt-out', () => {
   it('sends and stores nothing before consent, then everything once opted in', () => {
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
     const h = setup({ requireConsent: true });
     h.client.start();
     h.client.identify('u1', { plan: 'pro' });
@@ -141,6 +144,7 @@ describe('consent and opt-out', () => {
     vi.advanceTimersByTime(10_000);
     expect(h.sent).toEqual([]);
     expect(storedKeys()).toEqual([]);
+    expect(writes).not.toHaveBeenCalled();
     expect(h.client.currentSessionId).toBeNull();
 
     h.client.optIn();
@@ -160,6 +164,7 @@ describe('consent and opt-out', () => {
     h.client.start();
     click(q('#b'));
     localStorage.setItem('cl_q', JSON.stringify([{ batch: { e: [] }, attempts: 1 }]));
+    localStorage.setItem(retryKey, JSON.stringify([{ batch: { e: [] }, attempts: 1 }]));
     h.client.optOut();
     vi.runAllTimers();
     expect(h.sent).toEqual([]);
@@ -185,13 +190,68 @@ describe('consent and opt-out', () => {
 
   it('ignores corrupt storage instead of failing to start', () => {
     localStorage.setItem('cl_g', '{broken');
-    localStorage.setItem('cl_q', '{"e":1}');
+    localStorage.setItem(retryKey, '{"e":1}');
     localStorage.setItem('cl_a', 'not-a-uuid');
     const h = setup();
     expect(() => h.client.start()).not.toThrow();
     h.client.flush('normal');
     expect(h.sent[0]!.g).toBeUndefined();
     expect(h.sent[0]!.a).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});
+
+describe('URL and custom event privacy', () => {
+  it('redacts opaque page paths while keeping separate visits to different raw paths', () => {
+    history.replaceState(null, '', '/reset-password/V1StGXR8_Z5jdHi6B-myT');
+    const h = setup();
+    h.client.start();
+    history.pushState(null, '', '/reset-password/P4ZkkUwaWf3Y1haQ-yPa');
+    history.pushState(null, '', '/invite/jane%40example.com');
+    h.client.flush('normal');
+    expect(h.of('pv').map(({ pa, p }) => [pa, p])).toEqual([
+      ['/reset-password/:id', '/reset-password/:id'],
+      ['/reset-password/:id', '/reset-password/:id'],
+      ['/invite/:id', '/invite/:id'],
+    ]);
+  });
+
+  it('accepts custom sanitized paths and falls back to redaction if the sanitizer throws', () => {
+    history.replaceState(null, '', '/customers/jane-smith');
+    const sanitizeUrl = vi.fn((path: string) => {
+      if (path.startsWith('/customers/')) return '/customers/:customer';
+      throw new Error('sanitizer unavailable');
+    });
+    const h = setup({ sanitizeUrl });
+    h.client.start();
+    h.client.setRoute('/customers/[slug]');
+    history.pushState(
+      null,
+      '',
+      '/auth/callback/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl',
+    );
+    h.client.flush('normal');
+    expect(h.of('pv')).toEqual([
+      expect.objectContaining({ pa: '/customers/:customer', p: '/customers/[slug]' }),
+      expect.objectContaining({ pa: '/auth/callback/:id', p: '/auth/callback/:id' }),
+    ]);
+    expect(sanitizeUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it('only trims and truncates event names while continuing to redact properties', () => {
+    const h = setup();
+    h.client.start();
+    h.client.track('  onboarding_step_2_completed ', { email: 'jane@example.com' });
+    h.client.track('checkout_completed_with_coupon_v2');
+    h.client.track('  two  spaces  ');
+    h.client.track(` ${'a'.repeat(LIMITS.maxNameLength)}😀 `);
+    h.client.track(' ');
+    h.client.flush('normal');
+    expect(h.of('cu')).toEqual([
+      expect.objectContaining({ n: 'onboarding_step_2_completed', pr: { email: '[email]' } }),
+      expect.objectContaining({ n: 'checkout_completed_with_coupon_v2' }),
+      expect.objectContaining({ n: 'two  spaces' }),
+      expect.objectContaining({ n: 'a'.repeat(LIMITS.maxNameLength) }),
+    ]);
   });
 });
 
@@ -230,6 +290,26 @@ describe('element identity', () => {
     expect(h.of('fi')).toHaveLength(1);
     expect(h.of('fi')[0]!.lb).toBeUndefined();
     expect(h.sent[0]!.el).toEqual([expect.not.objectContaining({ l: expect.anything() })]);
+  });
+
+  it('ignores shadow components and masks their internal control labels', () => {
+    document.body.innerHTML =
+      '<div data-cl-ignore><div id="ignored"></div></div><div id="masked" data-cl-mask></div>';
+    const h = setup();
+    h.client.start();
+    for (const id of ['#ignored', '#masked']) {
+      const root = q(id).attachShadow({ mode: 'open' });
+      const button = document.createElement('button');
+      button.textContent = 'Private name';
+      root.append(button);
+      click(button);
+    }
+    h.client.flush('normal');
+    expect(h.of('ck')).toHaveLength(1);
+    const definitions = h.sent.flatMap((batch) => batch.el ?? []);
+    expect(definitions).toHaveLength(1);
+    expect(definitions[0]).toMatchObject({ k: 'button' });
+    expect(definitions[0]).not.toHaveProperty('l');
   });
 
   it('gives elements seen before a late route template the same id as later clicks', () => {
@@ -271,7 +351,7 @@ describe('page end and hidden tabs', () => {
     first.client.start();
     setVisibility('hidden');
     const refused = first.beacons[0]!;
-    expect(JSON.parse(localStorage.getItem('cl_q')!)).toEqual([{ batch: refused, attempts: 0 }]);
+    expect(JSON.parse(localStorage.getItem(retryKey)!)).toEqual([{ batch: refused, attempts: 0 }]);
     first.client.stop();
 
     // next page load
@@ -279,7 +359,32 @@ describe('page end and hidden tabs', () => {
     next.client.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(next.sent.map((b) => b.i)).toContain(refused.i);
+    expect(localStorage.getItem(retryKey)).toBeNull();
+  });
+
+  it('only replays batches for this project and discards the legacy shared queue', async () => {
+    const first = setup({}, false);
+    first.client.start();
+    setVisibility('hidden');
+    const refused = first.beacons[0]!;
+    first.client.stop();
+    localStorage.setItem(
+      'cl_q',
+      JSON.stringify([{ batch: { ...refused, i: 'legacy' }, attempts: 0 }]),
+    );
+
+    const other = setup({ projectKey: 'cl_other' });
+    other.client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(other.sent).toEqual([]);
     expect(localStorage.getItem('cl_q')).toBeNull();
+    expect(localStorage.getItem(retryKey)).not.toBeNull();
+    other.client.stop();
+
+    const next = setup();
+    next.client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next.sent.map((batch) => batch.i)).toEqual([refused.i]);
   });
 
   it('starts prerendered pages only when they are shown', () => {
@@ -292,6 +397,117 @@ describe('page end and hidden tabs', () => {
     document.dispatchEvent(new Event('prerenderingchange'));
     h.client.flush('normal');
     expect(h.types()).toEqual(['ss', 'pv']);
+  });
+});
+
+describe('host isolation', () => {
+  it('keeps navigation working when a route resolver or page hook throws', () => {
+    const boom = () => {
+      throw new Error('hook failed');
+    };
+    const h = setup({ route: boom });
+    h.client.onPage({ start: boom, end: boom, hidden: boom, route: boom });
+    const end = vi.fn();
+    const route = vi.fn();
+    h.client.onPage({ end, route });
+    h.client.start();
+    expect(() => history.pushState({}, '', '/projects/123')).not.toThrow();
+    expect(() => history.replaceState({}, '', '/projects/456')).not.toThrow();
+    expect(location.pathname).toBe('/projects/456');
+    h.client.setRoute('/projects/[id]');
+    h.client.flush('normal');
+    expect(h.of('pv').map((e) => e.p)).toEqual(['/', '/projects/:id', '/projects/[id]']);
+    expect(end).toHaveBeenCalledTimes(2);
+    expect(route).toHaveBeenCalledOnce();
+  });
+
+  it('can start a new session after a hidden hook throws', () => {
+    const h = setup({ sessionTimeoutMs: 1000 });
+    h.client.onPage({
+      hidden() {
+        throw new Error('observer unavailable');
+      },
+    });
+    h.client.start();
+    const first = h.client.currentSessionId;
+    setVisibility('hidden');
+    expect(h.beacons).toHaveLength(1);
+    vi.advanceTimersByTime(1001);
+    h.client.track('after timeout');
+    h.client.flush('normal');
+    expect(h.client.currentSessionId).not.toBe(first);
+    expect(h.of('ss')).toHaveLength(2);
+  });
+
+  it('contains a throwing observer callback and continues recording impressions', () => {
+    document.body.innerHTML = '<button id="bad">First</button><button id="good">Second</button>';
+    const h = setup();
+    h.client.start();
+    vi.spyOn(h.client, 'ref').mockImplementationOnce(() => {
+      throw new Error('SDK failed');
+    });
+    expect(() => FakeIntersectionObserver.show(q('#bad'))).not.toThrow();
+    FakeIntersectionObserver.show(q('#good'));
+    setVisibility('hidden');
+    expect(h.of('im')).toEqual([expect.objectContaining({ els: [h.id('Second')] })]);
+  });
+
+  it('preserves the original fetch result even when tracking an HTTP or network error throws', async () => {
+    const response = new Response(null, { status: 500 });
+    const resolved = Promise.resolve(response);
+    const error = new TypeError('network error');
+    const fetch = vi
+      .fn<typeof window.fetch>()
+      .mockReturnValueOnce(resolved)
+      .mockRejectedValueOnce(error);
+    window.fetch = fetch;
+    document.body.innerHTML = '<button>Save</button>';
+    const h = setup();
+    h.client.start();
+    click(q('button'));
+    const emit = vi.spyOn(h.client, 'emit').mockImplementation(() => {
+      throw new Error('SDK failed');
+    });
+
+    const first = window.fetch('/save');
+    expect(first).toBe(resolved);
+    await expect(first).resolves.toBe(response);
+    const second = window.fetch('/save');
+    await expect(second).rejects.toBe(error);
+    expect(emit).toHaveBeenCalledTimes(2);
+    emit.mockRestore();
+  });
+
+  it('passes URL-coercible fetch arguments through to the original implementation', async () => {
+    const input = { toString: vi.fn(() => '/api/items') };
+    const fetch = vi.fn<typeof window.fetch>((request) => {
+      expect(String(request)).toBe('/api/items');
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    window.fetch = fetch;
+    setup().client.start();
+    await expect(window.fetch(input as unknown as Request)).resolves.toMatchObject({ status: 204 });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(input);
+    expect(input.toString).toHaveBeenCalledOnce();
+  });
+
+  it('observes a completed synchronous XHR after the original send without changing its result', () => {
+    const xhr = new XMLHttpRequest();
+    const response = {};
+    vi.spyOn(XMLHttpRequest.prototype, 'open').mockImplementation(() => undefined);
+    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(() => {
+      Object.defineProperty(xhr, 'readyState', { value: XMLHttpRequest.DONE });
+      Object.defineProperty(xhr, 'status', { value: 500 });
+      return response;
+    });
+    document.body.innerHTML = '<button>Save</button>';
+    const h = setup();
+    h.client.start();
+    click(q('button'));
+    xhr.open('POST', '/api/items/42', false);
+    expect(xhr.send()).toBe(response);
+    h.client.flush('normal');
+    expect(h.of('fa')).toEqual([expect.objectContaining({ st: 500, m: 'POST /api/items/:id' })]);
   });
 });
 

@@ -3,8 +3,10 @@ import {
   type EnvironmentProviders,
   InjectionToken,
   inject,
+  NgZone,
   PLATFORM_ID,
   type Provider,
+  provideAppInitializer,
   provideZonelessChangeDetection,
   signal,
 } from '@angular/core';
@@ -87,6 +89,28 @@ describe('provideClicklore', () => {
   it('initializes without a router', async () => {
     await start(config);
     expect(init).toHaveBeenCalledExactlyOnceWith(config);
+  });
+
+  it('initializes the browser SDK through runOutsideAngular', async () => {
+    let outside = false;
+    const outsideAtInit = vi.fn(() => outside);
+    vi.mocked(init).mockImplementationOnce(() => {
+      outsideAtInit();
+    });
+    await start(config, [
+      provideAppInitializer(() => {
+        const zone = inject(NgZone);
+        vi.spyOn(zone, 'runOutsideAngular').mockImplementation((run) => {
+          outside = true;
+          try {
+            return run();
+          } finally {
+            outside = false;
+          }
+        });
+      }),
+    ]);
+    expect(outsideAtInit).toHaveReturnedWith(true);
   });
 
   it('does not report hash location routes and warns', async () => {

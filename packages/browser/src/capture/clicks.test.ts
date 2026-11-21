@@ -28,4 +28,19 @@ describe('RageDetector', () => {
     vi.advanceTimersByTime(2000);
     expect(onRage).not.toHaveBeenCalled();
   });
+
+  it('contains a throwing timer callback and reports later bursts', () => {
+    const onRage = vi.fn().mockImplementationOnce(() => {
+      throw new Error('SDK failed');
+    });
+    const detector = new RageDetector(onRage);
+    const ref = { el: 'button' };
+    for (const start of [0, 2000]) {
+      detector.add(start, 10, 10, ref);
+      detector.add(start + 200, 10, 10, ref);
+      detector.add(start + 400, 10, 10, ref);
+      expect(() => vi.advanceTimersByTime(1100)).not.toThrow();
+    }
+    expect(onRage).toHaveBeenCalledTimes(2);
+  });
 });

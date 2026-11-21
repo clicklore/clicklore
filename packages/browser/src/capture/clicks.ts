@@ -1,6 +1,7 @@
 import type { ElementKind } from '@clicklore/protocol';
 import { type Ctx, type ElementRef, listen, type Module } from '../context';
-import { isIgnored, kindOf, resolveTarget } from '../elements';
+import { kindOf, resolveTarget } from '../elements';
+import { safe } from '../safe';
 
 /** A click is a rage click when ≥3 land within 1s of each other inside a 30px radius. */
 const RAGE_WINDOW_MS = 1000;
@@ -20,6 +21,7 @@ interface Burst {
 
 export class RageDetector {
   private burst: Burst | null = null;
+  private readonly finish = safe(() => this.end());
 
   constructor(private readonly onRage: (ref: ElementRef, clicks: number) => void) {}
 
@@ -29,7 +31,7 @@ export class RageDetector {
       clearTimeout(b.timer);
       b.n++;
       b.last = time;
-      b.timer = setTimeout(() => this.end(), RAGE_WINDOW_MS);
+      b.timer = setTimeout(this.finish, RAGE_WINDOW_MS);
       return;
     }
     this.end();
@@ -39,7 +41,7 @@ export class RageDetector {
       y,
       n: 1,
       last: time,
-      timer: setTimeout(() => this.end(), RAGE_WINDOW_MS),
+      timer: setTimeout(this.finish, RAGE_WINDOW_MS),
     };
   }
 
@@ -94,7 +96,7 @@ export const clicks: Module = (ctx: Ctx) => {
   const off = listen(document, 'click', (e) => {
     if (!e.isTrusted) return;
     const target = resolveTarget(e.composedPath(), ctx.interactive);
-    if (!target || isIgnored(target)) return;
+    if (!target) return;
     const ref = ctx.ref(target);
     const time = Date.now();
     ctx.emit({ t: 'ck', ...ref });

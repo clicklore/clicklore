@@ -1,6 +1,6 @@
-import { CAPTURE_ATTR, LIMITS, MASK_ATTR } from '@clicklore/protocol';
+import { CAPTURE_ATTR, LIMITS } from '@clicklore/protocol';
 import { type Ctx, listen, type Module } from '../context';
-import { isIgnored, labelledBy, labelOf } from '../elements';
+import { isIgnored, isMasked, labelledBy, labelOf } from '../elements';
 import { clean } from '../text';
 
 type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
@@ -79,7 +79,7 @@ export const fieldValues: Module = (ctx: Ctx) => {
     if (!(target instanceof Element) || !isField(target)) return;
     const optedIn = target.closest(`[${CAPTURE_ATTR}]`) !== null;
     if (!ctx.config.captureInputValues && !optedIn) return;
-    if (isIgnored(target) || target.closest(`[${MASK_ATTR}]`) || isSensitive(target)) return;
+    if (isIgnored(target) || isMasked(target) || isSensitive(target)) return;
     const v = clean(fieldValue(target, ctx.config.maskAllText), LIMITS.maxValueLength);
     if (!v) return;
     const ref = ctx.ref(target);

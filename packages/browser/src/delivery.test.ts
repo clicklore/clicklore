@@ -7,25 +7,27 @@ import type { SendResult, Transport } from './transport';
 
 const identity = { anonId: 'a', sessionId: 's', userId: undefined, groups: undefined };
 const batch = (i: string): Batch => ({ v: 1, i, sdk: 'web/test', at: 0, a: 'a', s: 's', e: [] });
+const projectKey = 'cl_test';
+const queueKey = `q_${projectKey}`;
 
 describe('RetryStore', () => {
   beforeEach(() => localStorage.clear());
 
   it('is shared by tabs: no tab overwrites or re-sends what another stored', () => {
     const store = createStore('t');
-    const tabA = new RetryStore(store);
-    const tabB = new RetryStore(store);
+    const tabA = new RetryStore(store, projectKey);
+    const tabB = new RetryStore(store, projectKey);
     tabA.add(batch('a1'), 1);
     tabB.add(batch('b1'), 1);
     expect(tabA.size).toBe(2);
     expect(tabA.take()?.batch.i).toBe('a1');
     expect(tabB.take()?.batch.i).toBe('b1');
     expect(tabA.take()).toBeUndefined();
-    expect(store.get('q')).toBeNull();
+    expect(store.get(queueKey)).toBeNull();
   });
 
   it('keeps one copy per batch id and gives up after repeated failures', () => {
-    const retries = new RetryStore(createStore('t'));
+    const retries = new RetryStore(createStore('t'), projectKey);
     retries.add(batch('x'), 1);
     retries.add(batch('x'), 2);
     expect(retries.size).toBe(1);
@@ -36,12 +38,16 @@ describe('RetryStore', () => {
 
   it('ignores whatever else is found in storage', () => {
     const store = createStore('t');
-    store.set('q', '{"not":"a list"}');
-    expect(new RetryStore(store).size).toBe(0);
-    store.set('q', JSON.stringify([null, 5, { attempts: 1 }, { batch: batch('ok'), attempts: 1 }]));
-    expect(new RetryStore(store).take()?.batch.i).toBe('ok');
-    store.set('q', '{broken');
-    expect(new RetryStore(store).size).toBe(0);
+    const retries = new RetryStore(store, projectKey);
+    store.set(queueKey, '{"not":"a list"}');
+    expect(retries.size).toBe(0);
+    store.set(
+      queueKey,
+      JSON.stringify([null, 5, { attempts: 1 }, { batch: batch('ok'), attempts: 1 }]),
+    );
+    expect(retries.take()?.batch.i).toBe('ok');
+    store.set(queueKey, '{broken');
+    expect(retries.size).toBe(0);
   });
 });
 
@@ -62,7 +68,7 @@ describe('Delivery', () => {
       beacon: () => true,
     };
     const batcher = new Batcher();
-    const retries = new RetryStore(createStore('t'));
+    const retries = new RetryStore(createStore('t'), projectKey);
     const delivery = new Delivery(batcher, transport, retries, () => identity, {
       flushIntervalMs: 5000,
       flushAt: 50,

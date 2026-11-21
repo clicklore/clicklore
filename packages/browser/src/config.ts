@@ -1,4 +1,4 @@
-import { TRACK_ATTR } from '@clicklore/protocol';
+import { INGEST_PATH, TRACK_ATTR } from '@clicklore/protocol';
 
 export interface CaptureOptions {
   /** page views, page leave (time on page, scroll depth), quick backs */
@@ -22,8 +22,8 @@ export interface CaptureOptions {
 export interface ClickloreConfig {
   /** Public project key (`cl_…`). Named `projectKey` because `key` is reserved for React props. */
   projectKey: string;
-  /** Ingest host, e.g. `https://ingest.example.com`. Defaults to the script's origin for the script-tag build. */
-  host?: string;
+  /** Ingest host, e.g. `https://ingest.example.com`. */
+  host: string;
   /** Turn individual capture features on or off. Everything is on by default. */
   capture?: Partial<CaptureOptions>;
   /** Attribute used for explicit element names. Default `data-track`. */
@@ -42,6 +42,8 @@ export interface ClickloreConfig {
   respectDoNotTrack?: boolean;
   /** Custom route template resolver; return undefined to fall back to the built-in heuristic. */
   route?: (pathname: string) => string | undefined;
+  /** Replaces a captured page path. Return undefined to use the built-in redaction. */
+  sanitizeUrl?: (pathname: string) => string | undefined;
   /** Minimum duration for a slow interaction, ms. Default 500 (INP "poor"). */
   slowInteractionMs?: number;
   /** Flush interval, ms. Default 5000. */
@@ -66,6 +68,7 @@ export interface ResolvedConfig {
   requireConsent: boolean;
   respectDoNotTrack: boolean;
   route: ((pathname: string) => string | undefined) | undefined;
+  sanitizeUrl: ClickloreConfig['sanitizeUrl'];
   slowInteractionMs: number;
   flushIntervalMs: number;
   flushAt: number;
@@ -80,14 +83,24 @@ export const SDK_VERSION: string =
 declare const __SDK_VERSION__: string | undefined;
 
 export function resolveConfig(config: ClickloreConfig): ResolvedConfig {
-  if (!config || typeof config.projectKey !== 'string' || !config.projectKey) {
-    throw new Error('[clicklore] init() requires a projectKey');
+  const key = typeof config?.projectKey === 'string' && config.projectKey.trim();
+  if (!key) throw new Error('init() requires a projectKey');
+  if (typeof config.host !== 'string' || !config.host.trim()) {
+    throw new Error('init() requires a host');
   }
-  if (!config.host) throw new Error('[clicklore] init() requires `host`');
-  const host = config.host.replace(/\/+$/, '');
+  const host = new URL(config.host, document.baseURI);
+  if (
+    !/^https?:$/.test(host.protocol) ||
+    host.search ||
+    host.hash ||
+    host.username ||
+    host.password
+  ) {
+    throw new Error('invalid ingest host');
+  }
   return {
-    projectKey: config.projectKey,
-    endpoint: `${host}/v1/b?k=${encodeURIComponent(config.projectKey)}`,
+    projectKey: key,
+    endpoint: `${host.origin}${host.pathname.replace(/\/+$/, '')}${INGEST_PATH}?k=${encodeURIComponent(key)}`,
     capture: {
       pages: true,
       clicks: true,
@@ -105,6 +118,7 @@ export function resolveConfig(config: ClickloreConfig): ResolvedConfig {
     requireConsent: config.requireConsent ?? false,
     respectDoNotTrack: config.respectDoNotTrack ?? false,
     route: config.route,
+    sanitizeUrl: config.sanitizeUrl,
     slowInteractionMs: config.slowInteractionMs ?? 500,
     flushIntervalMs: config.flushIntervalMs ?? 5000,
     flushAt: config.flushAt ?? 50,

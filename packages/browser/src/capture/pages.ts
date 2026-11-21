@@ -1,4 +1,5 @@
 import { type Ctx, listen, type Module, type NavReason } from '../context';
+import { patch, safe } from '../safe';
 
 /** Leaving a page via "back" this soon after arriving counts as a quick back. */
 const QUICK_BACK_MS = 5000;
@@ -41,10 +42,12 @@ export function pages(nav: PageNavigator): Module {
     const measureScroll = () => {
       if (scrollQueued) return;
       scrollQueued = true;
-      requestAnimationFrame(() => {
-        scrollQueued = false;
-        maxScroll = Math.max(maxScroll, scrollDepth());
-      });
+      requestAnimationFrame(
+        safe(() => {
+          scrollQueued = false;
+          maxScroll = Math.max(maxScroll, scrollDepth());
+        }),
+      );
     };
 
     ctx.onPage({
@@ -65,21 +68,18 @@ export function pages(nav: PageNavigator): Module {
       },
     });
 
-    const history = window.history;
-    const originalPush = history.pushState;
-    const originalReplace = history.replaceState;
-    const patchedPush = function (this: History, ...args: Parameters<History['pushState']>) {
-      originalPush.apply(this, args);
-      nav.navigate('push');
+    const wrap = (reason: NavReason) => (original: History['pushState']) => {
+      const navigate = safe(() => nav.navigate(reason));
+      return function (this: History, ...args: Parameters<History['pushState']>) {
+        const result = original.apply(this, args);
+        navigate();
+        return result;
+      };
     };
-    const patchedReplace = function (this: History, ...args: Parameters<History['replaceState']>) {
-      originalReplace.apply(this, args);
-      nav.navigate('replace');
-    };
-    history.pushState = patchedPush;
-    history.replaceState = patchedReplace;
 
     const offs = [
+      patch(history, 'pushState', wrap('push')),
+      patch(history, 'replaceState', wrap('replace')),
       listen(window, 'popstate', () => nav.navigate('pop')),
       listen(window, 'scroll', measureScroll),
       listen(document, 'visibilitychange', () => {
@@ -89,9 +89,6 @@ export function pages(nav: PageNavigator): Module {
     ];
 
     return () => {
-      // Only unpatch if nobody wrapped our patch afterwards; otherwise we'd drop their wrapper.
-      if (history.pushState === patchedPush) history.pushState = originalPush;
-      if (history.replaceState === patchedReplace) history.replaceState = originalReplace;
       for (const off of offs) off();
     };
   };

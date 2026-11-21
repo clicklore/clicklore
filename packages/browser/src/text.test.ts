@@ -11,11 +11,22 @@ describe('clean', () => {
 
   it('redacts personal and secret-looking values', () => {
     expect(redact('Invite jane.doe@acme.io now')).toBe('Invite [email] now');
-    expect(redact('Order 4111 1111 1111 1111')).toBe('Order [number]');
-    expect(redact('Call +48 600 700 800')).toBe('Call [number]');
     expect(redact('id 3f2b8c1e-2a4d-4c6b-9e1f-0a1b2c3d4e5f')).toBe('id [id]');
     expect(redact('token sk_live_51H8xY2eZvKYlo2C0aBcDeFgHiJ')).toBe('token [token]');
   });
+
+  it.each([redact, redactPersonal])(
+    'keeps dates and year ranges while redacting number formats',
+    (redactor) => {
+      expect(redactor('Q3 2024 - 2025 report')).toBe('Q3 2024 - 2025 report');
+      expect(redactor('Released 2024-01-15')).toBe('Released 2024-01-15');
+      expect(redactor('Order 4111 1111 1111 1111')).toBe('Order [number]');
+      expect(redactor('Call +48 600 700 800')).toBe('Call [number]');
+      expect(redactor('Call (212) 555-0100')).toBe('Call ([number]');
+      expect(redactor('Customer 123456789')).toBe('Customer [number]');
+      expect(redactor('Account 2024-01-15-1234')).toBe('Account [number]');
+    },
+  );
 
   it('keeps ordinary captions intact', () => {
     for (const s of [

@@ -1,5 +1,6 @@
 import type { WireEvent } from '@clicklore/protocol';
 import type { ResolvedConfig } from './config';
+import { safe } from './safe';
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -29,6 +30,7 @@ export interface PageInfo {
   seq: number;
   route: string;
   path: string;
+  sanitizedPath: string;
   start: number;
 }
 
@@ -93,8 +95,15 @@ export function listen(
   type: string,
   handler: (event: Event) => void,
   options?: AddEventListenerOptions,
+): () => void;
+export function listen(
+  target: EventTarget,
+  type: string,
+  handler: (event: Event) => void,
+  options?: AddEventListenerOptions,
 ): () => void {
   const opts = { capture: true, passive: true, ...options };
-  target.addEventListener(type, handler, opts);
-  return () => target.removeEventListener(type, handler, opts);
+  const guarded = safe(handler);
+  safe(() => target.addEventListener(type, guarded, opts))();
+  return safe(() => target.removeEventListener(type, guarded, opts));
 }
