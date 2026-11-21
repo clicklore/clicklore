@@ -161,7 +161,7 @@ export async function buildApp(
   await app.register(async (scope) => {
     useProjectGate(scope, gate);
     await scope.register(async (s) => projectItemRoutes(s, projectDeps));
-    await scope.register(async (s) => queryRoutes(s, { ch }));
+    await scope.register(async (s) => queryRoutes(s, { ch, insights }));
     await scope.register(async (s) => liveRoutes(s, { hub: live, gate }));
     await scope.register(async (s) => aiRoutes(s, { ai, insights, classifier }));
     await scope.register(async (s) =>
