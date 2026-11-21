@@ -6,6 +6,7 @@ import {
   StorageUnavailableError,
 } from '../clickhouse/writer';
 import { HttpError } from '../http/errors';
+import { errorKind, RepeatThrottle } from '../lib/log-throttle';
 import { TokenBuckets } from '../lib/token-bucket';
 import { BatchError, batchCost } from './normalize';
 import { type IngestProject, isValidKeyFormat, type ProjectKeyCache } from './project-keys';
@@ -52,6 +53,14 @@ export function defaultIngestLimiters(): IngestLimiters {
 export async function ingestRoutes(app: FastifyInstance, deps: IngestDeps): Promise<void> {
   const limits = { ...defaultIngestLimiters(), ...deps.limiters };
   const recentBatches = deps.recentBatches ?? new RecentBatches();
+  // With Postgres down every uncached key fails: log the first failure, then a count per 30 s.
+  const lookupErrors = new RepeatThrottle((_key, repeats, windowMs) =>
+    app.log.error(
+      { repeats, windowSeconds: windowMs / 1000 },
+      `ingest key lookup failed: ${repeats} more in the last ${windowMs / 1000}s`,
+    ),
+  );
+  app.addHook('onClose', async () => lookupErrors.close());
 
   app.removeAllContentTypeParsers();
   app.addContentTypeParser(
@@ -87,7 +96,7 @@ export async function ingestRoutes(app: FastifyInstance, deps: IngestDeps): Prom
       if (!deps.keys.isCached(key) && !limits.ipInvalidKeys.canTake(ip)) {
         throw rateLimited(reply, 'Too many unknown project keys from this client', 30);
       }
-      const project = await resolveProject(deps.keys, key, request, reply);
+      const project = await resolveProject(deps.keys, key, request, reply, lookupErrors);
       if (!project) {
         limits.ipInvalidKeys.take(ip);
         throw new HttpError(401, 'invalid_key', 'Unknown project key');
@@ -122,7 +131,7 @@ export async function ingestRoutes(app: FastifyInstance, deps: IngestDeps): Prom
         if (batch.batchId === undefined) await store();
         else await recentBatches.run(project.id, batch.batchId, store);
       } catch (error) {
-        throw toHttpError(error, request, reply);
+        throw toHttpError(error, reply);
       }
       if (deps.isWatched?.(project.id)) reply.header(LIVE_HEADER, '1');
       return reply.status(204).send();
@@ -136,20 +145,23 @@ async function resolveProject(
   key: string,
   request: FastifyRequest,
   reply: FastifyReply,
+  errors: RepeatThrottle,
 ): Promise<IngestProject | null> {
   try {
     return await keys.resolve(key);
   } catch (error) {
-    request.log.error({ err: error }, 'ingest key lookup failed');
+    if (errors.allow(errorKind(error))) {
+      request.log.error({ err: error }, 'ingest key lookup failed');
+    }
     reply.header('retry-after', '5');
     throw new HttpError(503, 'storage_unavailable', 'Temporarily unable to verify the project key');
   }
 }
 
-function toHttpError(error: unknown, request: FastifyRequest, reply: FastifyReply): unknown {
+/** Storage failures are logged by the writer (once per failed insert), not per request here. */
+function toHttpError(error: unknown, reply: FastifyReply): unknown {
   if (error instanceof BatchError) return new HttpError(400, 'invalid_batch', error.message);
   if (error instanceof InsertRejectedError) {
-    request.log.warn({ err: error.cause }, 'ingest rows rejected by ClickHouse');
     return new HttpError(400, 'rejected_batch', 'The batch contains data that cannot be stored');
   }
   if (error instanceof BackpressureError) {
@@ -157,7 +169,6 @@ function toHttpError(error: unknown, request: FastifyRequest, reply: FastifyRepl
     return new HttpError(503, 'overloaded', 'Ingest is overloaded, retry shortly');
   }
   if (error instanceof StorageUnavailableError) {
-    request.log.error({ err: error.cause }, 'ingest storage failure');
     reply.header('retry-after', '5');
     return new HttpError(503, 'storage_unavailable', 'Temporarily unable to store events');
   }

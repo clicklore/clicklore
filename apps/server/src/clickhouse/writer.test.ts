@@ -8,6 +8,7 @@ import {
   InsertRejectedError,
   isDataError,
   StorageUnavailableError,
+  type WriteFailure,
   Writer,
 } from './writer';
 
@@ -118,15 +119,19 @@ describe('Writer', () => {
   it('fails every waiter with StorageUnavailable on an outage, without a retry storm', async () => {
     const fake = fakeClickHouse(() => outage());
     const writer = new Writer(fake.ch, { intervalMs: 5 });
+    const reports: WriteFailure[] = [];
+    writer.setErrorHandler((_table, _error, failure) => reports.push(failure));
     const results = await Promise.allSettled([
       writer.writeEvents([event('a')]),
-      writer.writeEvents([event('b')]),
+      writer.writeEvents([event('b'), event('b2')]),
       writer.writeEvents([event('c')]),
     ]);
     for (const r of results) {
       expect((r as PromiseRejectedResult).reason).toBeInstanceOf(StorageUnavailableError);
     }
     expect(fake.calls()).toBe(1);
+    // one report for the failed insert, not one per request in it
+    expect(reports).toEqual([{ rows: 4, chunks: 3, retrying: 0 }]);
   });
 
   it('sheds load once the queue is full', async () => {
@@ -179,8 +184,8 @@ describe('Writer', () => {
     );
     const writer = new Writer(fake.ch, { intervalMs: 1 });
     let dropped = 0;
-    writer.setErrorHandler((table, _error, _rows, isDropped) => {
-      if (table === 'elements' && isDropped) dropped++;
+    writer.setErrorHandler((table, _error, failure) => {
+      if (table === 'elements' && failure.retrying < failure.rows) dropped++;
     });
     const service = new IngestService(writer);
     const now = Date.now();

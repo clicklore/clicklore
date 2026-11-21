@@ -49,12 +49,20 @@ export interface TableOptions {
   maxAttempts: number;
 }
 
-export type WriteErrorHandler = (
-  table: string,
-  error: unknown,
-  rows: number,
-  dropped: boolean,
-) => void;
+/** One failed insert (or refused background write), reported once however many requests it held. */
+export interface WriteFailure {
+  /** rows in the failed insert */
+  rows: number;
+  /** requests (chunks) whose rows were in it */
+  chunks: number;
+  /**
+   * background rows the writer will retry; the others failed for good (durable rows are failed
+   * back to their requests, background rows are dropped)
+   */
+  retrying: number;
+}
+
+export type WriteErrorHandler = (table: string, error: unknown, failure: WriteFailure) => void;
 
 interface Waiter {
   resolve: () => void;
@@ -123,7 +131,11 @@ class TableBuffer<Row> {
   writeInBackground(rows: Row[], onDropped?: DroppedHandler<Row>): boolean {
     if (rows.length === 0) return true;
     if (this.queuedRows + rows.length > this.options.maxQueuedRows) {
-      this.onError?.(this.table, new BackpressureError('queue full'), rows.length, true);
+      this.onError?.(this.table, new BackpressureError('queue full'), {
+        rows: rows.length,
+        chunks: 1,
+        retrying: 0,
+      });
       onDropped?.(rows);
       return false;
     }
@@ -212,31 +224,36 @@ class TableBuffer<Row> {
       await this.insertGroup(group.slice(middle), leftStored ? error : undefined);
       return false;
     }
-    for (const chunk of group) this.fail(chunk, error);
+    // One report per failed insert: during an outage every request's chunk fails the same way.
+    const failure: WriteFailure = { rows: 0, chunks: group.length, retrying: 0 };
+    for (const chunk of group) {
+      failure.rows += chunk.rows.length;
+      if (this.fail(chunk, error)) failure.retrying += chunk.rows.length;
+    }
+    this.onError?.(this.table, error, failure);
     return false;
   }
 
-  private fail(chunk: Chunk<Row>, error: unknown): void {
+  /** Fails the chunk back to its request, or schedules a background retry; true when retrying. */
+  private fail(chunk: Chunk<Row>, error: unknown): boolean {
     const dataError = isDataError(error);
     chunk.attempts++;
     if (chunk.waiter) {
-      this.onError?.(this.table, error, chunk.rows.length, true);
       chunk.waiter.reject(
         dataError
           ? new InsertRejectedError('ClickHouse rejected the rows as invalid', { cause: error })
           : new StorageUnavailableError('Could not store rows', { cause: error }),
       );
-      return;
+      return false;
     }
     const n = chunk.rows.length;
     const retry =
       !dataError &&
       chunk.attempts < this.options.maxAttempts &&
       this.queuedRows + n <= this.options.maxQueuedRows;
-    this.onError?.(this.table, error, n, !retry);
     if (!retry) {
       chunk.onDropped?.(chunk.rows);
-      return;
+      return false;
     }
     // exponential backoff (400ms, 800ms, ... ~12s in total) rides out short ClickHouse restarts
     this.delayedRows += n;
@@ -247,6 +264,7 @@ class TableBuffer<Row> {
       },
       this.options.intervalMs * 2 ** chunk.attempts,
     ).unref();
+    return true;
   }
 
   private async insert(rows: Row[]): Promise<void> {
