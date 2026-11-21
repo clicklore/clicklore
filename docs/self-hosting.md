@@ -86,8 +86,80 @@ Until that first signup, anyone who can reach the URL can claim the instance. Cr
 account right after the first start, or keep the host firewalled until you have.
 
 Other modes: `SIGNUP_MODE=open` lets anyone who can reach the site create an account (each gets
-their own workspace; workspaces are not shared yet), `SIGNUP_MODE=closed` refuses all signups.
-Change it in `.env` and run `docker compose up -d`.
+their own workspace), `SIGNUP_MODE=closed` refuses all signups. Change it in `.env` and run
+`docker compose up -d`. In every mode, people can still join through an
+[invite](#teammates-and-invites), and the operator can create accounts with the
+[admin CLI](#admin-cli). With `closed`, create the first account with `user:create`.
+
+## Teammates and invites
+
+Projects belong to a workspace, and everyone in a workspace sees all of its projects (there are
+no per-project permissions). Roles:
+
+| Role | Can |
+|---|---|
+| `member` | View every project in the workspace: analytics, live view, assistant, install snippet and ingest key. |
+| `admin` | Also change project settings (name, allowed origins, key rotation), create projects, invite people, change roles and remove members. |
+| `owner` | Also make, demote and remove owners. A workspace always keeps at least one owner. |
+
+To invite someone, an owner or admin opens **Settings → Team → Invite people**, picks a role
+(`member` or `admin`), optionally an email address (then only an account with that address can
+use the link) and an expiry (1, 7 or 30 days), and gets a one-time link like
+`https://<DOMAIN>/invite#…`. Clicklore does not send email: send the link yourself. The link is
+shown once; the server stores only a hash of it. Whoever opens it signs in, or creates an
+account, and joins the workspace, even when `SIGNUP_MODE` is `first-user` or `closed`. Each link
+works once, open links are listed under Team and can be revoked there, and expired ones stop
+working on their own. Clicklore does not verify email addresses, so binding a link to an email
+stops existing accounts with another address from using it, but not someone who has the link and
+signs up with that address: treat every invite link as a secret.
+
+Removing a member takes effect on their next request; an open live view is closed within 30
+seconds. Removing or demoting an admin also revokes the invites they created. Members can leave
+a workspace themselves (the last owner has to make someone else an owner first).
+
+## Admin CLI
+
+The server image includes an operator CLI. It uses the server's own configuration (the same
+environment and production checks) and its own services, so it hashes and validates exactly
+like the dashboard. It ignores `SIGNUP_MODE`: whoever can run it already controls the server.
+
+```bash
+docker compose exec server node dist/cli.js --help
+docker compose exec server node dist/cli.js user:list
+docker compose exec server node dist/cli.js user:create --email ada@example.com --name "Ada Lovelace"
+docker compose exec server node dist/cli.js user:create --email bob@example.com --name Bob \
+  --workspace <workspace id from user:list> --role member
+docker compose exec server node dist/cli.js invite:create --workspace <workspace id> --role admin
+docker compose exec server node dist/cli.js user:revoke-sessions --email ada@example.com
+```
+
+`user:create` without `--workspace` gives the account its own workspace and a first project, like
+a signup; with `--workspace` it joins that workspace (`--role` `member`, `admin` or `owner`,
+default `member`). `invite:create` prints a link like the dashboard's (`--email` and `--days`
+are optional). `user:revoke-sessions` signs a user out everywhere.
+
+Passwords are never accepted as command-line arguments. `user:create` and `user:reset-password`
+generate a password and print it once, unless you pass `--password-stdin`; then they read it from
+standard input (a hidden prompt on a terminal). Piped input needs `-T`:
+
+```bash
+printf '%s' "$NEW_PASSWORD" | docker compose exec -T server node dist/cli.js \
+  user:reset-password --email ada@example.com --password-stdin
+```
+
+In development the same commands run with `pnpm --filter @clicklore/server cli <command>`.
+
+### Forgotten password
+
+There is no self-service reset (it would need email). The operator resets it:
+
+```bash
+docker compose exec server node dist/cli.js user:reset-password --email ada@example.com
+```
+
+It prints a new random password once and signs the user out of every session. Hand the password
+over through a channel you trust; the user can change it under **Settings → Account**, which asks
+for the current password and signs out their other sessions.
 
 ## Environment variables
 
@@ -222,8 +294,8 @@ counts and, for input themes, captured input values) and are sent to Fireworks.
 
 - Several server instances. Live view, duplicate-batch detection and rate limits are per process;
   run one server container.
-- Invitations, shared workspaces, member management and an admin CLI. Each account has its own
-  workspace; there is no password reset or email delivery.
+- Email delivery (invites are links you share; password resets go through the admin CLI).
+- Per-project permissions: access is granted per workspace.
 - Prebuilt images. Build from source with `docker compose up -d --build`.
 - Scheduled backups and point-in-time recovery.
 - Plain HTTP with the shipped stack (see the LAN section above).

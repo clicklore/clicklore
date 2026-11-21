@@ -9,7 +9,8 @@ clicks, errors after a click, failed requests, slow responses and form errors), 
   "Save preferences" becomes `SettingsPage · src/pages/Settings.tsx:40`.
 - **Usage, not just clicks**: impressions tell "nobody uses it" apart from "nobody sees it".
 - **Private by default**: records what people type only where you opt in, and never passwords,
-  payment fields or secrets; redacts emails/numbers/tokens; never stores IPs; consent mode built in.
+  payment fields or secrets; redacts emails/numbers/tokens, and ids/emails in page paths; never
+  stores IPs; consent mode built in.
 - **Cheap to run**: compact events, client-side signal detection, ClickHouse rollups.
 - **Ask in plain English** (optional): an assistant answers questions like "who used export this
   week?" from your data, and AI groups elements into feature areas.
@@ -20,7 +21,7 @@ Needs Docker, Node 24 (see `.nvmrc`; ≥22.12 works) and pnpm 10 (`corepack enab
 
 ```bash
 pnpm install
-pnpm infra:up                                        # ClickHouse + Postgres in Docker
+pnpm infra:up                                        # ClickHouse + Postgres in Docker (again after a reboot)
 pnpm build
 pnpm --filter @clicklore/server seed -- --events     # demo account + sample data
 pnpm dev                                             # API :7001 · dashboard :7002 · playground :7003
@@ -42,7 +43,11 @@ docker compose up -d --build
 ```
 
 Then open `https://<DOMAIN>`; the first account you create becomes the owner and signup closes.
-[docs/self-hosting.md](docs/self-hosting.md) covers requirements, every setting, upgrades,
+Invite teammates from Settings → Team (one-time links you share yourself; there is no email
+sending), and use the admin CLI (`docker compose exec server node dist/cli.js --help`) to create
+accounts or reset a forgotten password.
+In production the server refuses to start with built-in or placeholder passwords or a localhost
+dashboard origin. [docs/self-hosting.md](docs/self-hosting.md) covers requirements, every setting, upgrades,
 backups (both databases together) and the optional AI features.
 
 ## Add it to an app
