@@ -1,4 +1,5 @@
 import { type Batch, LIVE_HEADER } from '@clicklore/protocol';
+import { safe } from './safe';
 
 export type SendResult = 'ok' | 'retry' | 'drop';
 
@@ -36,7 +37,11 @@ function classify(status: number): SendResult {
 }
 
 /** `fetchImpl` must be the page's original fetch, captured before network instrumentation. */
-export function createTransport(endpoint: string, fetchImpl: typeof fetch): Transport {
+export function createTransport(
+  endpoint: string,
+  fetchImpl: typeof fetch,
+  debug = false,
+): Transport {
   return {
     async send(batch) {
       const json = JSON.stringify({ ...batch, at: Date.now() });
@@ -52,7 +57,11 @@ export function createTransport(endpoint: string, fetchImpl: typeof fetch): Tran
           credentials: 'omit',
           keepalive: size < KEEPALIVE_LIMIT,
         });
-        return { result: classify(res.status), live: res.headers.get(LIVE_HEADER) === '1' };
+        const result = classify(res.status);
+        if (debug && result === 'drop' && res.status >= 400 && res.status < 500) {
+          safe(() => console.warn('[clicklore] dropped batch, HTTP', res.status))();
+        }
+        return { result, live: res.headers.get(LIVE_HEADER) === '1' };
       } catch {
         return { result: 'retry', live: false };
       }

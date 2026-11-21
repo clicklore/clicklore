@@ -1,5 +1,6 @@
 import { Client } from './client';
 import type { ClickloreConfig } from './config';
+import { safe } from './safe';
 
 export type { CaptureOptions, ClickloreConfig } from './config';
 export { SDK_VERSION } from './config';
@@ -11,7 +12,8 @@ export { SDK_VERSION } from './config';
 const SLOT: unique symbol = Symbol.for('clicklore');
 type Slot = { [SLOT]?: Client };
 
-let client: Client | null = null;
+// Undefined is before init; null is an unsuccessful init, with the public API inactive.
+let client: Client | null | undefined;
 let warned = false;
 /** Calls made before `init()` (e.g. identify in a provider that renders first) are replayed. */
 const pending: Array<(c: Client) => void> = [];
@@ -19,28 +21,38 @@ const pending: Array<(c: Client) => void> = [];
 function withClient(fn: (c: Client) => void): void {
   // On the server this module lives as long as the process: queueing would mix up requests.
   if (typeof window === 'undefined') return;
-  if (client) fn(client);
-  else if (pending.length < 100) pending.push(fn);
+  if (client) safe(fn)(client);
+  else if (client === undefined && pending.length < 100) pending.push(fn);
 }
 
 /**
  * Starts capturing. Safe to call during SSR (no-op) and more than once (later calls are ignored).
  * When another copy of the SDK already runs on the page, this one warns and stays inactive.
  */
-export function init(config: ClickloreConfig): void {
+export const init: (config: ClickloreConfig) => void = safe((config: ClickloreConfig) => {
   if (typeof window === 'undefined' || typeof document === 'undefined' || client) return;
   const slot = globalThis as Slot;
-  if (slot[SLOT]) {
-    if (!warned)
-      console.warn('[clicklore] another copy of the SDK is already running; ignoring init()');
-    warned = true;
-    return;
+  try {
+    if (slot[SLOT]) {
+      if (!warned)
+        console.warn('[clicklore] another copy of the SDK is already running; ignoring init()');
+      warned = true;
+      return;
+    }
+    const next = new Client(config);
+    client = next;
+    slot[SLOT] = next;
+    next.start();
+    for (const fn of pending.splice(0)) safe(fn)(next);
+  } catch (error) {
+    const failed = client;
+    client = null;
+    pending.length = 0;
+    safe(() => failed?.stop(false))();
+    if (slot[SLOT] === failed) delete slot[SLOT];
+    console.error('[clicklore] could not start SDK', error);
   }
-  client = new Client(config);
-  slot[SLOT] = client;
-  client.start();
-  for (const fn of pending.splice(0)) fn(client);
-}
+});
 
 /** Records a custom event. */
 export function track(name: string, props?: Record<string, unknown>): void {
@@ -76,18 +88,18 @@ export function optOut(): void {
 }
 
 /** Sends queued events now. */
-export function flush(): void {
+export const flush = safe(() => {
   client?.flush('normal');
-}
+});
 
 /** Stops capturing and removes all listeners and patches. */
-export function shutdown(): void {
+export const shutdown = safe(() => {
   if (!client) return;
   client.stop();
   const slot = globalThis as Slot;
   if (slot[SLOT] === client) delete slot[SLOT];
-  client = null;
-}
+  client = undefined;
+});
 
 export function getAnonymousId(): string | null {
   return client?.anonymousId ?? null;

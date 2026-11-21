@@ -1,6 +1,7 @@
 import { INGEST_PATH, LIMITS } from '@clicklore/protocol';
-import type { Click, Ctx, Module } from '../context';
+import { type Click, type Ctx, listen, type Module } from '../context';
 import { routeTemplate } from '../routes';
+import { patch, safe } from '../safe';
 import { truncate } from '../text';
 
 /** Failed requests that start within this window after a click are attributed to it. */
@@ -21,12 +22,6 @@ function isOwnRequest(url: string): boolean {
   return url.includes(`${INGEST_PATH}?k=`);
 }
 
-function urlOf(input: RequestInfo | URL): string {
-  if (typeof input === 'string') return input;
-  if (input instanceof URL) return input.href;
-  return input.url;
-}
-
 /**
  * Wraps fetch and XMLHttpRequest. Requests signal activity (a click that starts a request is not
  * dead); failures shortly after a click become `failed_action` events on the clicked element.
@@ -40,85 +35,108 @@ export const network: Module = (ctx: Ctx) => {
     ctx.emit({ t: 'fa', ...click.ref, st: status, m });
   }
 
-  const originalFetch = window.fetch;
-  const patchedFetch: typeof fetch = function (this: unknown, input, init) {
-    const url = urlOf(input);
-    if (isOwnRequest(url)) return originalFetch.call(this, input, init);
-    ctx.activity.signal();
-    const request = originalFetch.call(this, input, init);
-    const click = ctx.recentClick(FAILED_ACTION_WINDOW_MS);
-    if (!click) return request;
-    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-    return request.then(
-      (res) => {
-        if (res.status >= 400) failed(click, method, url, res.status);
-        return res;
+  const observeFetch = safe(
+    (request: Promise<Response>, input: RequestInfo | URL, init?: RequestInit) => {
+      const source = input instanceof Request ? input : undefined;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : source?.url;
+      if (url && isOwnRequest(url)) return;
+      ctx.activity.signal();
+      const click = ctx.recentClick(FAILED_ACTION_WINDOW_MS);
+      if (!click || !url) return;
+      const method = init?.method ?? source?.method ?? 'GET';
+      void request.then(
+        safe((res: Response) => {
+          if (res.status >= 400) failed(click, method, url, res.status);
+        }),
+        safe((err: unknown) => {
+          // Cancelled by the app (unmount, newer search): not a failure, whatever the error says.
+          const signal = init?.signal ?? source?.signal;
+          if (!signal?.aborted && !(err instanceof DOMException && err.name === 'AbortError')) {
+            failed(click, method, url, 0);
+          }
+        }),
+      );
+    },
+  );
+  const offFetch = patch(
+    window,
+    'fetch',
+    (original) =>
+      function (this: unknown, ...args) {
+        const request = original.apply(this, args);
+        observeFetch(request, ...args);
+        return request;
       },
-      (err: unknown) => {
-        // Cancelled by the app (unmount, newer search): not a failure, whatever the error says.
-        const signal = init?.signal ?? (input instanceof Request ? input.signal : null);
-        if (!signal?.aborted && !(err instanceof DOMException && err.name === 'AbortError')) {
-          failed(click, method, url, 0);
-        }
-        throw err;
-      },
-    );
-  };
-  window.fetch = patchedFetch;
+  );
 
-  const proto = XMLHttpRequest.prototype;
-  const originalOpen = proto.open;
-  const originalSend = proto.send;
   const meta = new WeakMap<XMLHttpRequest, { method: string; url: string }>();
-
-  const patchedOpen = function (
-    this: XMLHttpRequest,
-    method: string,
-    url: string | URL,
-    ...rest: unknown[]
-  ) {
-    meta.set(this, { method, url: String(url) });
-    return (originalOpen as (...args: unknown[]) => void).call(this, method, url, ...rest);
-  } as typeof proto.open;
-
-  const patchedSend = function (
-    this: XMLHttpRequest,
-    body?: Document | XMLHttpRequestBodyInit | null,
-  ) {
-    const m = meta.get(this);
+  const remember = safe((xhr: XMLHttpRequest, method: string, url: string | URL) => {
+    meta.set(xhr, { method, url: String(url) });
+  });
+  const observeXhr = safe((xhr: XMLHttpRequest) => {
+    const m = meta.get(xhr);
     if (m && !isOwnRequest(m.url)) {
       ctx.activity.signal();
       const click = ctx.recentClick(FAILED_ACTION_WINDOW_MS);
       if (click) {
-        let aborted = false;
-        const onAbort = () => {
-          aborted = true;
+        const report = () => {
+          if (xhr.status === 0 || xhr.status >= 400) failed(click, m.method, m.url, xhr.status);
         };
+        // Synchronous XHR may already be complete by the time send() returns.
+        if (xhr.readyState === XMLHttpRequest.DONE) return report();
+        let aborted = false;
+        const offAbort = listen(
+          xhr,
+          'abort',
+          () => {
+            aborted = true;
+          },
+          { once: true },
+        );
         // XHR objects get reused: listeners must not pile up or report a later request again.
-        this.addEventListener('abort', onAbort, { once: true });
-        this.addEventListener(
+        listen(
+          xhr,
           'loadend',
           () => {
-            this.removeEventListener('abort', onAbort);
+            offAbort();
             // Re-opened before this request ended: the listener belongs to the old request.
-            if (aborted || meta.get(this) !== m) return;
-            if (this.status === 0 || this.status >= 400)
-              failed(click, m.method, m.url, this.status);
+            if (!aborted && meta.get(xhr) === m) report();
           },
           { once: true },
         );
       }
     }
-    return originalSend.call(this, body);
-  };
-
-  proto.open = patchedOpen;
-  proto.send = patchedSend;
+  });
+  if (typeof XMLHttpRequest === 'undefined') return offFetch;
+  const proto = XMLHttpRequest.prototype;
+  const offOpen = patch(
+    proto,
+    'open',
+    (original) =>
+      function (
+        this: XMLHttpRequest,
+        ...args: [string, string | URL] | Parameters<typeof original>
+      ) {
+        const result = Reflect.apply(original, this, args) as ReturnType<typeof original>;
+        remember(this, args[0], args[1]);
+        return result;
+      },
+  );
+  const offSend = patch(
+    proto,
+    'send',
+    (original) =>
+      function (this: XMLHttpRequest, ...args) {
+        const result = original.apply(this, args);
+        observeXhr(this);
+        return result;
+      },
+  );
 
   return () => {
-    // Only unpatch if nobody wrapped our patch afterwards; otherwise we'd drop their wrapper.
-    if (window.fetch === patchedFetch) window.fetch = originalFetch;
-    if (proto.open === patchedOpen) proto.open = originalOpen;
-    if (proto.send === patchedSend) proto.send = originalSend;
+    offFetch();
+    offOpen();
+    offSend();
   };
 };

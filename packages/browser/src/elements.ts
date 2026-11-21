@@ -102,6 +102,7 @@ const TEXT_LABELLED: ReadonlySet<ElementKind> = new Set([
 ]);
 
 const MAX_CAPTION_SOURCE = 200;
+const MAX_SHORT_CAPTION = 32;
 
 function textOf(el: Element | null | undefined): string {
   return el?.textContent ?? '';
@@ -145,13 +146,19 @@ export function rawLabel(el: Element, kind: ElementKind): string {
     return fieldLabel(el);
   }
   if (kind === 'form') return el.getAttribute('name') || el.id || '';
-  if (TEXT_LABELLED.has(kind) || el.hasAttribute(ANNOTATION_ATTR)) {
+  if (TEXT_LABELLED.has(kind) && !pointerTargets.has(el)) {
     const text = textOf(el);
-    // Long text means a content container (card, row, code block), not a caption: don't capture it.
     if (text.trim() && text.length <= MAX_CAPTION_SOURCE) return text;
     return iconLabel(el) || el.getAttribute('title') || '';
   }
-  return el.getAttribute('title') || '';
+  const title = el.getAttribute('title');
+  if (title) return title;
+  // A short text-only element can be a caption. Do not concatenate a card or row's contents.
+  if (!el.childElementCount && (pointerTargets.has(el) || el.hasAttribute(ANNOTATION_ATTR))) {
+    const caption = textOf(el).trim();
+    if (caption.length <= MAX_SHORT_CAPTION) return caption;
+  }
+  return '';
 }
 
 const UNSTABLE_ID =
@@ -218,7 +225,7 @@ export interface DescribeOptions {
 
 /** The element's current caption, cleaned and redacted; empty when masked. */
 export function labelOf(el: Element, kind: ElementKind, maskAllText: boolean): string {
-  if (maskAllText || el.closest(`[${MASK_ATTR}]`) !== null) return '';
+  if (maskAllText || isMasked(el)) return '';
   return clean(rawLabel(el, kind), LIMITS.maxLabelLength);
 }
 
@@ -256,9 +263,15 @@ export function describe(el: Element, opts: DescribeOptions): ElementDef {
   return def;
 }
 
-export function isIgnored(el: Element): boolean {
-  return el.closest(`[${IGNORE_ATTR}]`) !== null;
+function hasAncestor(el: Element, selector: string): boolean {
+  for (let cur: Element | undefined = el; cur; cur = (cur.getRootNode() as ShadowRoot).host) {
+    if (cur.closest(selector)) return true;
+  }
+  return false;
 }
+
+export const isIgnored = (el: Element): boolean => hasAncestor(el, `[${IGNORE_ATTR}]`);
+export const isMasked = (el: Element): boolean => hasAncestor(el, `[${MASK_ATTR}]`);
 
 /**
  * Finds the element a user meant to interact with: the nearest interactive element on the event
@@ -271,6 +284,7 @@ export function resolveTarget(path: readonly EventTarget[], interactive: string)
   for (const node of path) {
     if (!(node instanceof Element)) continue;
     if (node.localName === 'body' || node.localName === 'html') break;
+    if (!firstElement && isIgnored(node)) return null;
     if (node.localName === 'label' && (node as HTMLLabelElement).control) return null;
     firstElement ??= node;
     if (node.matches(interactive)) return node;
@@ -290,6 +304,6 @@ export function resolveTarget(path: readonly EventTarget[], interactive: string)
 /** Nearest element worth naming for passive interactions (copy): annotated, tracked or any. */
 export function contextElement(node: Node | null, trackAttr: string): Element | null {
   const el = node instanceof Element ? node : (node?.parentElement ?? null);
-  if (!el) return null;
+  if (!el || isIgnored(el)) return null;
   return el.closest(`[${ANNOTATION_ATTR}],[${trackAttr}]`) ?? el;
 }

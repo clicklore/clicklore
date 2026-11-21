@@ -28,38 +28,38 @@ const MAX_EVENTS_PER_BATCH = 100;
  * needs them (once per page load), user traits with the batch after `identify()`.
  */
 export class Batcher {
-  private queue: Queued[] = [];
-  private defs = new Map<string, ElementDef>();
-  private sentDefs = new Set<string>();
-  private traits: Record<string, Scalar> | undefined;
+  #queue: Queued[] = [];
+  #defs = new Map<string, ElementDef>();
+  #sentDefs = new Set<string>();
+  #traits: Record<string, Scalar> | undefined;
 
   get size(): number {
-    return this.queue.length;
+    return this.#queue.length;
   }
 
   push(event: WireEvent, page: number): void {
-    this.queue.push({ event, page });
+    this.#queue.push({ event, page });
   }
 
   /** Registers a definition unless it was already sent during this page load. */
   define(def: ElementDef): void {
-    if (!this.sentDefs.has(def.id)) this.defs.set(def.id, def);
+    if (!this.#sentDefs.has(def.id)) this.#defs.set(def.id, def);
   }
 
   /** Traits ride with the next batch; `undefined` drops unsent ones (the user changed). */
   setTraits(traits: Record<string, Scalar> | undefined): void {
-    this.traits = traits && { ...this.traits, ...traits };
+    this.#traits = traits && { ...this.#traits, ...traits };
   }
 
   /** Late route resolution: adapters report the router's template shortly after navigation. */
   rewriteRoute(page: number, route: string): void {
-    for (const q of this.queue) if (q.page === page) q.event.p = route;
+    for (const q of this.#queue) if (q.page === page) q.event.p = route;
   }
 
   clear(): void {
-    this.queue = [];
-    this.defs.clear();
-    this.traits = undefined;
+    this.#queue = [];
+    this.#defs.clear();
+    this.#traits = undefined;
   }
 
   /**
@@ -67,8 +67,8 @@ export class Batcher {
    * the rest ride with the next batch.
    */
   take(identity: Identity): Batch | null {
-    if (this.queue.length === 0 && !this.traits) return null;
-    const events = this.queue.splice(0, MAX_EVENTS_PER_BATCH).map((q) => q.event);
+    if (this.#queue.length === 0 && !this.#traits) return null;
+    const events = this.#queue.splice(0, MAX_EVENTS_PER_BATCH).map((q) => q.event);
     const batch: Batch = {
       v: PROTOCOL_VERSION,
       // Kept across retries and beacons, so the server can drop a batch it already stored.
@@ -81,15 +81,15 @@ export class Batcher {
     };
     if (identity.userId) batch.u = identity.userId;
     if (identity.groups && Object.keys(identity.groups).length > 0) batch.g = identity.groups;
-    if (this.traits) {
-      batch.ut = this.traits;
-      this.traits = undefined;
+    if (this.#traits) {
+      batch.ut = this.#traits;
+      this.#traits = undefined;
     }
-    if (this.defs.size > 0) {
-      batch.el = [...this.defs.values()].slice(0, LIMITS.maxElementDefsPerBatch);
+    if (this.#defs.size > 0) {
+      batch.el = [...this.#defs.values()].slice(0, LIMITS.maxElementDefsPerBatch);
       for (const def of batch.el) {
-        this.sentDefs.add(def.id);
-        this.defs.delete(def.id);
+        this.#sentDefs.add(def.id);
+        this.#defs.delete(def.id);
       }
     }
     return batch;

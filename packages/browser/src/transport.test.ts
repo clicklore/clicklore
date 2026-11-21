@@ -17,6 +17,25 @@ function setSendBeacon(value: unknown) {
   Object.defineProperty(navigator, 'sendBeacon', { value, configurable: true, writable: true });
 }
 
+afterEach(() => vi.restoreAllMocks());
+
+it('warns about permanently rejected 4xx batches only in debug mode', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(new Response(null, { status: 413 }))
+    .mockResolvedValueOnce(new Response(null, { status: 408 }))
+    .mockResolvedValueOnce(new Response(null, { status: 429 }));
+  expect(await createTransport(endpoint, fetchImpl).send(batch)).toMatchObject({ result: 'drop' });
+  expect(warn).not.toHaveBeenCalled();
+  const transport = createTransport(endpoint, fetchImpl, true);
+  expect(await transport.send(batch)).toMatchObject({ result: 'drop' });
+  expect(await transport.send(batch)).toMatchObject({ result: 'retry' });
+  expect(await transport.send(batch)).toMatchObject({ result: 'retry' });
+  expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('[clicklore]'), 413);
+});
+
 describe('beacon', () => {
   afterEach(() => {
     // Back to the prototype's implementation.

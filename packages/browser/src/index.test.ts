@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAnonymousId, init, shutdown } from './index';
+import { type ClickloreConfig, getAnonymousId, init, shutdown, track } from './index';
 
 const SLOT = Symbol.for('clicklore');
 const slots = globalThis as Record<symbol, unknown>;
@@ -35,5 +35,38 @@ describe('init', () => {
     shutdown();
     expect(slots[SLOT]).toBeUndefined();
     expect(getAnonymousId()).toBeNull();
+  });
+
+  it.each([
+    {},
+    { projectKey: 'cl_test' },
+    { host: config.host },
+    { ...config, host: 'ftp://ingest.test' },
+  ])('logs invalid configuration and leaves the SDK inert (%j)', (options) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fetch = window.fetch;
+    expect(() => init(options as ClickloreConfig)).not.toThrow();
+    track('ignored');
+    expect(error).toHaveBeenCalledOnce();
+    expect(slots[SLOT]).toBeUndefined();
+    expect(getAnonymousId()).toBeNull();
+    expect(window.fetch).toBe(fetch);
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('unpatches after a startup exception and allows a later valid init', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(document, 'title', 'get').mockImplementationOnce(() => {
+      throw new Error('title unavailable');
+    });
+    const fetch = window.fetch;
+    const pushState = history.pushState;
+    expect(() => init(config)).not.toThrow();
+    expect(error).toHaveBeenCalledOnce();
+    expect(window.fetch).toBe(fetch);
+    expect(history.pushState).toBe(pushState);
+    expect(slots[SLOT]).toBeUndefined();
+    init(config);
+    expect(getAnonymousId()).not.toBeNull();
   });
 });

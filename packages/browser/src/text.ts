@@ -12,18 +12,26 @@ const EMAIL = /[^\s@<>()[\]"']+@[^\s@<>()[\]"']+\.[a-z]{2,}/gi;
 const UUID = new RegExp(`\\b${UUID_PATTERN}\\b`, 'gi');
 const TOKEN = /\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{24,}\b/g;
 const LONG_NUMBER = /\+?\d(?:[\d\s().-]{6,}\d)/g;
+const ISO_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const YEAR_RANGE = /^(?:19|20)\d\d\s+-\s+(?:19|20)\d\d$/;
+
+function redactNumber(value: string, offset: number, text: string): string {
+  // Only preserve whole date/range matches, so an ISO-like prefix cannot expose a longer number.
+  const years = text[offset - 1] === 'Q' && /^[1-4] /.test(value) ? value.slice(2) : value;
+  return ISO_DATE.test(value) || YEAR_RANGE.test(years) ? value : '[number]';
+}
 
 export function redact(text: string): string {
   return text
     .replace(EMAIL, '[email]')
     .replace(UUID, '[id]')
     .replace(TOKEN, '[token]')
-    .replace(LONG_NUMBER, '[number]');
+    .replace(LONG_NUMBER, redactNumber);
 }
 
 /** Emails and long digit runs (phone, card and account numbers), for custom event props. */
 export function redactPersonal(text: string): string {
-  return text.replace(EMAIL, '[email]').replace(LONG_NUMBER, '[number]');
+  return text.replace(EMAIL, '[email]').replace(LONG_NUMBER, redactNumber);
 }
 
 /**

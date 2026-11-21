@@ -13,6 +13,14 @@ describe('routeTemplate', () => {
     expect(routeTemplate('/settings/billing/')).toBe('/settings/billing');
   });
 
+  it('redacts JWTs and email segments, including percent-encoded addresses', () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl';
+    expect(routeTemplate(`/auth/callback/${jwt}`)).toBe('/auth/callback/:id');
+    expect(routeTemplate('/invite/jane.doe%2Btest%40example.com')).toBe('/invite/:id');
+    expect(routeTemplate('/profile/jane@example.com/settings')).toBe('/profile/:id/settings');
+    expect(routeTemplate('/docs/v1.2.3/index.html')).toBe('/docs/v1.2.3/index.html');
+  });
+
   it('keeps words and short slugs', () => {
     for (const s of ['settings', 'sign-up', 'billing', 'v2', 'page-2', 'en-US', 'dashboard']) {
       expect(isIdSegment(s)).toBe(false);

@@ -1,5 +1,6 @@
 import type { Ctx, Module } from '../context';
-import { isIgnored, resolveTarget } from '../elements';
+import { resolveTarget } from '../elements';
+import { safe } from '../safe';
 
 interface EventTimingEntry extends PerformanceEntry {
   interactionId?: number;
@@ -21,18 +22,20 @@ export const slowInteractions: Module = (ctx: Ctx) => {
     return () => undefined;
   }
   const reported = new Set<number>();
-  const observer = new PerformanceObserver((list) => {
-    for (const entry of list.getEntries() as EventTimingEntry[]) {
-      const id = entry.interactionId;
-      if (!id || reported.has(id) || entry.duration < ctx.config.slowInteractionMs) continue;
-      const target = entry.target;
-      if (!target) continue;
-      const el = resolveTarget(pathOf(target), ctx.interactive);
-      if (!el || isIgnored(el)) continue;
-      reported.add(id);
-      ctx.emit({ t: 'si', ...ctx.ref(el), d: Math.round(entry.duration) });
-    }
-  });
+  const observer = new PerformanceObserver(
+    safe((list: PerformanceObserverEntryList) => {
+      for (const entry of list.getEntries() as EventTimingEntry[]) {
+        const id = entry.interactionId;
+        if (!id || reported.has(id) || entry.duration < ctx.config.slowInteractionMs) continue;
+        const target = entry.target;
+        if (!target) continue;
+        const el = resolveTarget(pathOf(target), ctx.interactive);
+        if (!el) continue;
+        reported.add(id);
+        ctx.emit({ t: 'si', ...ctx.ref(el), d: Math.round(entry.duration) });
+      }
+    }),
+  );
   observer.observe({
     type: 'event',
     durationThreshold: 104,

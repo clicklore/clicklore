@@ -7,6 +7,7 @@ import {
   inject,
   isDevMode,
   makeEnvironmentProviders,
+  NgZone,
   PLATFORM_ID,
   provideAppInitializer,
   type Signal,
@@ -46,7 +47,7 @@ export function provideClicklore(config: ClickloreAngularConfig): EnvironmentPro
       if (!isPlatformBrowser(inject(PLATFORM_ID))) return;
 
       const { trackRoutes: track = true, user, ...sdkConfig } = config;
-      init(sdkConfig);
+      inject(NgZone).runOutsideAngular(() => init(sdkConfig));
 
       const router = track ? inject(Router, { optional: true }) : null;
       if (router && inject(LocationStrategy) instanceof HashLocationStrategy) {

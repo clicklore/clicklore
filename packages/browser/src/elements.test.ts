@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   describe as describeEl,
   interactiveSelector,
+  isIgnored,
+  isMasked,
   kindOf,
   resolveTarget,
   stableSelector,
@@ -80,6 +82,33 @@ describe('describe', () => {
   it('does not capture long content as a label', () => {
     html(`<div id="card" data-cl="*Card src/Card.tsx:3">${'lorem ipsum '.repeat(40)}</div>`);
     expect(describeEl(q('#card'), opts).l).toBeUndefined();
+  });
+
+  it('labels clickable containers by explicit names or short captions, leaving out row and card content', () => {
+    html(`
+      <table><tbody><tr id="row" data-cl="*Row src/Row.tsx:3"><td>Jane Doe</td><td>Acme</td></tr></tbody></table>
+      <div id="card" style="cursor: pointer"><span>Jane Doe</span><span>Acme</span></div>
+      <div id="named" data-cl="*Card src/Card.tsx:3" title="Open account">Jane Doe</div>
+      <div id="caption" data-cl="*Card src/Card.tsx:3">View account</div>
+      <div id="tab" role="tab"><span>Account history and previous invoices</span></div>`);
+    const card = resolveTarget(pathOf(q('#card')), selector)!;
+    expect(describeEl(card, opts).l).toBeUndefined();
+    expect(describeEl(q('#row'), opts).l).toBeUndefined();
+    expect(describeEl(q('#named'), opts).l).toBe('Open account');
+    expect(describeEl(q('#caption'), opts).l).toBe('View account');
+    expect(describeEl(q('#tab'), opts).l).toBe('Account history and previous invoices');
+  });
+
+  it('follows ignore and mask ancestors across nested shadow roots', () => {
+    html('<div data-cl-ignore><div id="host" data-cl-mask></div></div>');
+    const outer = q('#host').attachShadow({ mode: 'open' });
+    const innerHost = document.createElement('div');
+    outer.append(innerHost);
+    const inner = innerHost.attachShadow({ mode: 'open' });
+    const field = document.createElement('input');
+    inner.append(field);
+    expect(isIgnored(field)).toBe(true);
+    expect(isMasked(field)).toBe(true);
   });
 
   it('honours masking', () => {
