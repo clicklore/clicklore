@@ -10,7 +10,7 @@ const config = loadConfig();
 const pg = createPostgres(config.databaseUrl, { max: 2 });
 const ch = createClickHouse(config.clickhouse);
 try {
-  const applied = await runMigrations(pg, ch);
+  const applied = await runMigrations(pg, ch, { retention: config.retention, log: console.log });
   console.log(
     applied.length
       ? `ClickHouse migrations applied: ${applied.join(', ')}`

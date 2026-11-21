@@ -36,6 +36,15 @@ export interface Config {
    */
   backgroundJobs: boolean;
   ai: AiConfig;
+  retention: RetentionConfig;
+}
+
+/** How long ClickHouse keeps data, in days; 0 keeps it forever. Applied on every start. */
+export interface RetentionConfig {
+  /** raw events, sessions and per-person daily rows (`RETENTION_DAYS`) */
+  rawDays: number;
+  /** aggregate rollups: element, page and project totals (`ROLLUP_RETENTION_DAYS`) */
+  rollupDays: number;
 }
 
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
@@ -74,7 +83,24 @@ export function loadConfig(env: Env = process.env): Config {
       model: str(env, 'AI_MODEL', 'accounts/fireworks/models/deepseek-v4p1-flash'),
       dailyTokenLimit: int(env, 'AI_DAILY_TOKEN_LIMIT', 2_000_000, 1_000, 1_000_000_000),
     },
+    retention: retention(env),
   };
+}
+
+/** 13 months: a full year back from any day, plus the month in progress. */
+const DEFAULT_RETENTION_DAYS = 395;
+const MAX_RETENTION_DAYS = 36_500;
+
+function retention(env: Env): RetentionConfig {
+  const rawDays = int(env, 'RETENTION_DAYS', DEFAULT_RETENTION_DAYS, 0, MAX_RETENTION_DAYS);
+  const rollupDays = int(env, 'ROLLUP_RETENTION_DAYS', 0, 0, MAX_RETENTION_DAYS);
+  // Rollups are what the dashboard reads; dropping them before the raw rows makes no sense.
+  if (rollupDays !== 0 && (rawDays === 0 || rollupDays < rawDays)) {
+    throw new ConfigError(
+      'ROLLUP_RETENTION_DAYS must be 0 (forever) or at least RETENTION_DAYS (and RETENTION_DAYS must not be 0)',
+    );
+  }
+  return { rawDays, rollupDays };
 }
 
 /** Local dev convenience: a gitignored key file at the repo root, used only outside production. */
