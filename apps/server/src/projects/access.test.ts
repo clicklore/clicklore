@@ -24,6 +24,7 @@ function fakeGate() {
         project: {
           id: 1,
           workspaceId: 'w',
+          role: 'member',
           name: 'P',
           key: 'k',
           allowedOrigins: [],

@@ -1,23 +1,6 @@
 import type { SignupMode } from '../config';
 import { HttpError } from '../http/errors';
 
-/**
- * `GET /api/auth/signup`: whether `POST /api/auth/signup` will accept a visitor right now, so the
- * dashboard can hide or explain the signup page.
- *
- * Kept separate from how an account is created so another path (an invite that joins an existing
- * workspace instead of creating one) can add its own field here and its own check in
- * `AuthService` without changing what `mode` and `open` mean.
- */
-export interface SignupState {
-  /** configured `SIGNUP_MODE` */
-  mode: SignupMode;
-  /** a visitor (without an invite) may create an account now */
-  open: boolean;
-  /** no account exists yet: the next signup becomes the instance's first owner */
-  bootstrap: boolean;
-}
-
 /** Whether self-service signup is open under `mode` (`hasUsers`: any account exists). */
 export function signupOpen(mode: SignupMode, hasUsers: boolean): boolean {
   if (mode === 'open') return true;

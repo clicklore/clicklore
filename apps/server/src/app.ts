@@ -23,6 +23,7 @@ import { type IngestLimiters, ingestRoutes } from './ingest/routes';
 import { IngestService } from './ingest/service';
 import { inputRoutes } from './inputs/routes';
 import { errorKind, RepeatThrottle } from './lib/log-throttle';
+import type { TokenBuckets } from './lib/token-bucket';
 import { LiveDirectory } from './live/directory';
 import { LiveHub } from './live/hub';
 import { liveRoutes } from './live/routes';
@@ -32,6 +33,10 @@ import { projectItemRoutes, projectRoutes } from './projects/routes';
 import { ProjectService } from './projects/service';
 import { queryRoutes } from './queries/routes';
 import { sdkRoutes } from './sdk/routes';
+import { newInviteThrottle } from './workspaces/invite-throttle';
+import { InviteService } from './workspaces/invites';
+import { workspaceRoutes } from './workspaces/routes';
+import { WorkspaceService } from './workspaces/service';
 
 /** Long-lived resources shared by the app; created once and closed on shutdown. */
 export interface Services {
@@ -54,6 +59,8 @@ export async function closeServices(services: Services): Promise<void> {
 export interface AppOptions {
   ingestLimiters?: Partial<IngestLimiters>;
   loginThrottle?: LoginThrottle;
+  /** per-IP limit on invite lookups (preview, accept, signup through an invite) */
+  inviteThrottle?: TokenBuckets;
   /** fetch used for model API calls (tests stub it) */
   aiFetch?: typeof fetch;
   /**
@@ -146,8 +153,18 @@ export async function buildApp(
     }),
   );
   await app.register(async (scope) => sdkRoutes(scope, { bundlePath: config.sdkBundlePath }));
+  const inviteThrottle = options.inviteThrottle ?? newInviteThrottle();
   await app.register(async (scope) =>
-    authRoutes(scope, { auth, authenticator, throttle: options.loginThrottle }),
+    authRoutes(scope, { auth, authenticator, throttle: options.loginThrottle, inviteThrottle }),
+  );
+  await app.register(async (scope) =>
+    workspaceRoutes(scope, {
+      authenticator,
+      workspaces: new WorkspaceService(pg.db),
+      invites: new InviteService(pg.db),
+      webOrigin: config.webOrigin,
+      inviteThrottle,
+    }),
   );
   const projectDeps = {
     ch,

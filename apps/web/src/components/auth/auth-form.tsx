@@ -30,6 +30,7 @@ export function AuthForm({
   next,
   signupOpen = true,
   bootstrap = false,
+  invite,
 }: {
   mode: Mode;
   /** where to go after signing in: a same-origin path, already validated by the page */
@@ -38,6 +39,18 @@ export function AuthForm({
   signupOpen?: boolean;
   /** no account exists yet: signing up creates the server's owner */
   bootstrap?: boolean;
+  /**
+   * Shown on the invite page: signup sends the invite token (the account joins that workspace),
+   * the email can be fixed by the invite, and the two forms switch in place instead of linking
+   * to /login and /signup. `onDone` runs instead of the redirect.
+   */
+  invite?: {
+    token: string;
+    email: string | null;
+    workspaceName: string;
+    onSwitch: () => void;
+    onDone: () => Promise<void>;
+  };
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
@@ -51,12 +64,22 @@ export function AuthForm({
       password: String(form.get('password') ?? ''),
     };
     const body: LoginRequest | SignupRequest =
-      mode === 'signup' ? { ...login, name: String(form.get('name') ?? '').trim() } : login;
+      mode === 'signup'
+        ? {
+            ...login,
+            name: String(form.get('name') ?? '').trim(),
+            ...(invite && { invite: invite.token }),
+          }
+        : login;
     setPending(true);
     setError(null);
     try {
       // A wrong password is a 401 too: show it here instead of redirecting to /login.
       await clientApi(`/api/auth/${mode}`, { body, redirectOnUnauthorized: false });
+      if (invite) {
+        await invite.onDone();
+        return;
+      }
       router.replace(next ?? '/');
       router.refresh();
     } catch (err) {
@@ -69,8 +92,17 @@ export function AuthForm({
     }
   }
 
-  const c =
-    mode === 'signup' && bootstrap
+  const c = invite
+    ? {
+        ...copy[mode],
+        title: `Join ${invite.workspaceName}`,
+        subtitle:
+          mode === 'signup'
+            ? 'Create your account to accept the invite.'
+            : 'Sign in to accept the invite with your existing account.',
+        cta: mode === 'signup' ? 'Create account and join' : 'Sign in and join',
+      }
+    : mode === 'signup' && bootstrap
       ? {
           ...copy.signup,
           title: 'Create the owner account',
@@ -93,6 +125,7 @@ export function AuthForm({
           type="email"
           autoComplete="email"
           placeholder="you@company.com"
+          {...(invite?.email && { defaultValue: invite.email, readOnly: true })}
         />
         <Field
           label="Password"
@@ -112,7 +145,18 @@ export function AuthForm({
         </Button>
       </form>
       <p className="mt-6 text-center text-sm text-muted-foreground">
-        {mode === 'login' && bootstrap ? (
+        {invite ? (
+          <>
+            {mode === 'signup' ? 'Already have an account? ' : 'New to Clicklore? '}
+            <button
+              type="button"
+              onClick={invite.onSwitch}
+              className="font-medium text-foreground hover:underline"
+            >
+              {mode === 'signup' ? 'Sign in instead' : 'Create an account'}
+            </button>
+          </>
+        ) : mode === 'login' && bootstrap ? (
           <>
             No account exists yet.{' '}
             <Link
@@ -123,7 +167,7 @@ export function AuthForm({
             </Link>
           </>
         ) : mode === 'login' && !signupOpen ? (
-          'New accounts are created by the server administrator.'
+          'Got an invite link? Open it to join. Otherwise ask the server administrator for an account.'
         ) : mode === 'login' ? (
           <>
             New to Clicklore?{' '}

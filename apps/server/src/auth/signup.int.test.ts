@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { MeResponse } from '@clicklore/protocol/api';
+import type { MeResponse, SignupState } from '@clicklore/protocol/api';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, closeServices, createServices, type Services } from '../app';
@@ -7,7 +7,6 @@ import { type Config, loadConfig, type SignupMode } from '../config';
 import { runMigrations } from '../migrations';
 import { integrationInfra } from '../testing/infra';
 import { createScratchDatabase, type ScratchDatabase } from '../testing/scratch-db';
-import type { SignupState } from './signup';
 
 /**
  * Signup modes and the per-workspace project limit, each against its own empty Postgres

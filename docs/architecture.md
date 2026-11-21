@@ -19,13 +19,13 @@ dashboard (apps/web, Next.js) ──► /api/* (runtime proxy to server) ──�
 | `packages/react` | `<ClickloreProvider>`, `useClicklore()`, route templates for Next.js (`@clicklore/react/next`) and React Router (`@clicklore/react/react-router`). |
 | `packages/vue` / `packages/angular` | Thin adapters: init, route templates from the router, optional user sync. |
 | `packages/annotate` | Build-time transform adding `data-cl="[*]Component file:line #signature"` to JSX/Vue elements. unplugin (Vite/webpack/Rollup/esbuild/Rspack) + Turbopack loader + `withClicklore()` for Next.js. |
-
-Adapters take `@clicklore/browser` as a peer dependency and re-export its whole API, so an app
-always has exactly one SDK instance (a second copy on the page warns and stays inactive).
 | `apps/server` | Fastify: ingest (`/v1/b`), dashboard API (`/api`), serves the SDK bundle. ClickHouse + Postgres. |
 | `apps/web` | Next.js 16 dashboard (App Router, Tailwind 4, shadcn/ui). |
 | `apps/playground` | Vite React app with deliberately broken UI, used for development and e2e. |
 | `e2e` | Playwright: real browser → ingest → ClickHouse → API → dashboard. |
+
+Adapters take `@clicklore/browser` as a peer dependency and re-export its whole API, so an app
+always has exactly one SDK instance (a second copy on the page warns and stays inactive).
 
 ## Ports (local)
 
@@ -37,7 +37,12 @@ always has exactly one SDK instance (a second copy on the page warns and stays i
 | ClickHouse HTTP / native | 7812 / 7900 |
 | Postgres | 7543 |
 
-`pnpm infra:up` starts ClickHouse + Postgres with plain `docker run` (no compose needed).
+`pnpm infra:up` starts ClickHouse + Postgres with plain `docker run` (no compose needed). The
+containers have no restart policy, so run it again after a reboot; `up` also recreates a container
+whose settings (image, mounts, ports, env, log options) are outdated, keeping its data volume. The
+ClickHouse config in `scripts/clickhouse` (also mounted by `compose.yaml`) logs at warning level,
+keeps only `query_log` and `error_log` (7 days) of the system log tables and sizes memory, caches
+and thread pools for a 4 GB machine.
 
 ## Capture model
 
@@ -83,6 +88,15 @@ or `data-cl-capture` per field); even then passwords, hidden/file inputs, paymen
 one-time codes and fields named like secrets are never captured. Labels, titles, messages and
 captured values are redacted (emails, long numbers, uuids, tokens) and truncated; `data-cl-mask`
 drops text and values, `data-cl-ignore` drops everything inside; IP addresses are never stored.
+Page paths are sent as templates: segments that look like ids (numbers, UUIDs, long hex, opaque or
+prefixed ids), JWTs and email addresses (also percent-encoded) become `:id` (`routes.ts`), unless
+the app's `sanitizeUrl` returns its own path. Query strings and hashes are never sent (only
+`utm_*` parameters, on session start); the same templating applies to the external referrer's
+path and to request paths in `failed_action`.
+
+**Never throws**: the public API, capture listeners, page hooks and the fetch, XHR and history patches run
+inside `safe()` (`packages/browser/src/safe.ts`), so an SDK failure is swallowed instead of
+reaching the host app. If `init()` itself fails, it logs an error and the API stays inactive.
 
 **Consent**: with `requireConsent`, nothing is sent and nothing is written to `localStorage` until
 `optIn()`; ids and traits are held in memory. `optOut()` stops capture immediately (no final flush),
@@ -107,8 +121,24 @@ can drop repeats. Failed sends retry with backoff from a `localStorage` store sh
   `project_daily`, `project_hourly`, `person_daily`, `sessions`. Dashboards read rollups; raw events
   serve trails and drill-downs (Overview KPIs read whole hours from `project_hourly` and only the
   partial edge hours from `events`). All dates are UTC (`session_timezone` is pinned).
-- **Postgres** (Drizzle): users, auth sessions, workspaces, memberships, projects (+ public ingest key,
-  allowed origins), and the AI tables: `ai_calls` (usage and budget), `assistant_threads` /
+- **Ranges**: presets (`24h`, `7d`, `30d`, `90d`) are rolling UTC windows ending now; explicit
+  `from`/`to` dates cover whole UTC days, both included (at most 366 days). Responses return the
+  window actually used as `range: { from, to }` (ISO timestamps, exclusive end). Rollup queries
+  read complete days from the `*_daily` tables and rebuild only the partial edge days from `events`
+  (`apps/server/src/queries/rollups.ts`).
+- **Usage rate** of an element = people who clicked it / people who saw or clicked it (the merged
+  `clickers` and `viewers` states of `element_daily`, so impressions form the denominator). An
+  element counts as unused when that audience is non-empty and usage is below 5%.
+- **Retention** (`apps/server/src/clickhouse/retention.ts`): `RETENTION_DAYS` (default 395, i.e.
+  13 months) covers the raw data: `events`, `sessions` and `person_daily` (which holds user ids).
+  `ROLLUP_RETENTION_DAYS` (default 0 = forever; otherwise at least `RETENTION_DAYS`) covers the
+  anonymous rollups `element_daily`, `page_daily`, `project_daily` and `project_hourly`. Both become
+  table TTLs, applied after the migrations on every start (server and `migrate` CLI) and altered
+  only when they differ. The tables are partitioned by month with `ttl_only_drop_parts`
+  (migration 0004), so data goes a whole part at a time once its newest row has expired: up to a
+  month later than configured. The `elements` and `persons` dictionaries are not expired.
+- **Postgres** (Drizzle): users, auth sessions, workspaces, memberships, invites, projects
+  (+ public ingest key, allowed origins), and the AI tables: `ai_calls` (usage and budget), `assistant_threads` /
   `assistant_messages`, `element_insights` (feature areas), `input_themes` (cached themes).
 - Migrations run at server start under a Postgres advisory lock, so several instances can start
   at once.
@@ -140,10 +170,54 @@ can drop repeats. Failed sends retry with backoff from a `localStorage` store sh
 - Tenancy: every `/api/projects/:id/...` route is registered inside one Fastify scope whose
   pre-handler checks membership (and `config.minRole`); the server refuses to start if such a route
   is registered anywhere else.
+- Signup: `SIGNUP_MODE` decides who may create an account (each signup gets its own workspace).
+  `first-user`, the default with `NODE_ENV=production`, accepts a signup only while the instance
+  has no users, so the first person becomes the owner; `open`, the default otherwise, accepts
+  anyone; `closed` accepts nobody. The authoritative check runs inside the signup transaction,
+  under an advisory lock in `first-user` mode, so two visitors racing on an empty instance cannot
+  both become owner. `GET /api/auth/signup` tells the dashboard whether signup is open.
+  A signup that carries an invite token skips this check (the invite is the permission) and joins
+  the invite's workspace instead of getting its own.
+- Teams: workspace membership is the only access control. A member of a workspace opens every
+  project in it with their workspace role; there are no per-project permissions. `member` reads
+  everything (analytics, live view, assistant); `admin` also changes project settings, creates
+  projects, invites and manages members; `owner` also makes, demotes and removes owners. Every
+  project response carries the caller's `role`, so the dashboard hides what it would refuse.
+  Membership changes run with the workspace row locked (`SELECT … FOR UPDATE`), so two concurrent
+  changes cannot remove the last owner. Removing a member (or demoting an admin) also revokes the
+  open invites they created, so a removed admin cannot come back through a link they made earlier.
+  Access ends with the next request; an open live stream is cut at its next 30 s re-check; an
+  assistant answer already streaming runs to its end (it is bounded by the tool-call limit), and
+  the next question is refused.
+- Invites (`workspaces/invites.ts`): an owner or admin creates a link for `admin` or `member`
+  (never `owner`), valid 1-30 days (default 7), optionally bound to one email. Only the token's
+  SHA-256 is stored; the link is `/invite#<token>`, so the token sits in the URL fragment (never
+  sent to a server) and reaches the API only in request bodies, out of access logs. Accepting
+  locks the invite row and marks it used in the same transaction that adds the membership, so of
+  two concurrent accepts exactly one wins; a signup through an invite rolls the new account back
+  when the claim fails. Invites are revocable; previews and accepts are rate-limited per IP.
+  There is no email sending: the inviter shares the link. Email addresses are not verified, so
+  an email-bound invite only keeps other existing accounts out; the link itself is the secret.
+- Passwords: a signed-in user changes theirs with the current one (throttled like a login), which
+  signs out their other sessions. Operators reset passwords with the admin CLI
+  (`apps/server/src/cli.ts`, shipped in the image as `dist/cli.js`), which goes through the same
+  services and validation as the API and generates passwords or reads them from stdin, never
+  from arguments.
 - The dashboard's `/stream` passthrough only forwards the two streaming endpoints and passes the
   browser's own `Origin`. Assistant answers render without images or off-site links, and the
   dashboard sends a CSP.
 - Ingest keys are public by design (like any analytics key); origin allowlist + rate limiting per key.
+
+## Deployment
+
+With `NODE_ENV=production` the server refuses to start on development defaults: a missing,
+built-in or placeholder `CLICKHOUSE_PASSWORD` or Postgres password in `DATABASE_URL`, a missing or
+localhost `WEB_ORIGIN`, or a plain-http `WEB_ORIGIN` while cookies are Secure (`COOKIE_SECURE=false`
+is accepted with a warning). `compose.yaml` runs the single-machine stack: Caddy (`Caddyfile`,
+automatic HTTPS), the server and dashboard built from `docker/server.Dockerfile` and
+`docker/web.Dockerfile`, ClickHouse and Postgres. Caddy sends `/api`, `/v1` and `/sdk` straight to
+the server (one proxy hop, `TRUST_PROXY=1`) and `/stream` to it unbuffered; everything else goes to
+the dashboard. See [self-hosting.md](self-hosting.md).
 
 ## Real-time and AI
 
@@ -160,9 +234,14 @@ can drop repeats. Failed sends retry with backoff from a `localStorage` store sh
   instance) and grouping captured input values into themes.
 - **AI guardrails**: the model never writes SQL and never sees other projects (a test asserts every
   tool query is bound to the asking project). App-derived strings (routes, labels, areas, values)
-  reach the prompt as JSON data, never as instructions. Per-project daily token budget, checked
-  before every model round; failed calls count by estimate; at most 12 tool calls and 2 concurrent
-  questions per user; tool queries get 10s and are cancelled when the user goes away. The
+  reach the prompt as JSON data, never as instructions. Three daily token budgets (UTC days) per
+  project, workspace and instance (`AI_DAILY_TOKEN_LIMIT`, `AI_WORKSPACE_DAILY_TOKEN_LIMIT`,
+  `AI_INSTANCE_DAILY_TOKEN_LIMIT`); every model call must fit all three. Before the call it
+  reserves its prompt plus its full output allowance as a `pending` row in `ai_calls` (budget
+  check and insert under one advisory lock), and afterwards the row is settled to the real usage,
+  or to an estimate for failed and abandoned calls, so concurrent calls overshoot by at most one
+  call. Each project brings its own allowance, so `MAX_PROJECTS_PER_WORKSPACE` (default 20) caps
+  projects per workspace. At most 12 tool calls and 2 concurrent questions per user; tool queries get 10s and are cancelled when the user goes away. The
   classifier gives up on an element after 3 unusable answers and reclassifies it when its label
   changes. The theme cache keeps one row per field and range, refreshed at most every 10 minutes
   while values change.

@@ -78,6 +78,37 @@ export const memberships = pgTable(
   ],
 );
 
+/**
+ * A link that lets its holder join a workspace (signing up first if needed, whatever
+ * `SIGNUP_MODE` says). Single use: `accepted_at` is set by a conditional update, so of two
+ * concurrent accepts exactly one wins. See `workspaces/invites.ts`.
+ */
+export const invites = pgTable(
+  'invites',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    /** SHA-256 (hex) of the invite token; the token itself is never stored */
+    tokenHash: text('token_hash').notNull(),
+    /** `admin` or `member` (an invite never makes an owner) */
+    role: roleEnum('role').notNull(),
+    /** when set (lowercased), only an account with this email can accept */
+    email: text('email'),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: createdAt(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+    acceptedBy: uuid('accepted_by').references(() => users.id, { onDelete: 'set null' }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex('invites_token_hash_key').on(t.tokenHash),
+    index('invites_workspace_idx').on(t.workspaceId),
+  ],
+);
+
 export const projects = pgTable(
   'projects',
   {

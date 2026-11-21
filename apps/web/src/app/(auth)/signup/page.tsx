@@ -25,8 +25,8 @@ function SignupClosed({ next, firstUser }: { next: string | null; firstUser: boo
       <h1 className="text-lg font-semibold tracking-tight">Signup is closed</h1>
       <p className="mt-2 text-sm text-muted-foreground">
         {firstUser
-          ? 'This Clicklore server already has an owner, and new accounts can’t be created here. Ask them for access.'
-          : 'This Clicklore server doesn’t accept new accounts. Ask its administrator for access.'}
+          ? 'This Clicklore server already has an owner, and new accounts can’t be created here. Ask them for an invite link.'
+          : 'This Clicklore server doesn’t accept new accounts. Ask its administrator for an invite link.'}
       </p>
       <p className="mt-6 text-sm text-muted-foreground">
         Already have an account?{' '}

@@ -38,12 +38,17 @@ export async function projectRoutes(app: FastifyInstance, deps: ProjectDeps): Pr
     const body = asBody(request.body);
     const name = requiredString(body, 'name', 1, 100);
     const workspaceId = optionalString(body, 'workspaceId', 1, 64);
-    const allowed = await projects.manageableWorkspaceIds(user.id);
-    const target = workspaceId ?? allowed[0];
-    if (!target || !allowed.includes(target)) {
+    const allowed = await projects.manageableWorkspaces(user.id);
+    const target = workspaceId ? allowed.find((w) => w.id === workspaceId) : allowed[0];
+    if (!target) {
       throw forbidden('You need to be an owner or admin of the workspace to create projects');
     }
-    const created = await projects.create(target, name, deps.maxProjectsPerWorkspace);
+    const created = await projects.create(
+      target.id,
+      name,
+      deps.maxProjectsPerWorkspace,
+      target.role,
+    );
     if (!created) {
       throw conflict(
         `This workspace already has ${deps.maxProjectsPerWorkspace} projects, the most this server allows (MAX_PROJECTS_PER_WORKSPACE).`,
@@ -61,23 +66,27 @@ export async function projectItemRoutes(app: FastifyInstance, deps: ProjectDeps)
   app.get('/api/projects/:id', async (request) => withOneStatus(ch, accessOf(request).project));
 
   app.patch('/api/projects/:id', { config: { minRole: 'admin' } }, async (request) => {
-    const { project } = accessOf(request);
+    const { project, role } = accessOf(request);
     const body = asBody(request.body);
     const name = optionalString(body, 'name', 1, 100);
     const allowedOrigins =
       body.allowedOrigins === undefined ? undefined : parseOrigins(body.allowedOrigins);
     if (name === undefined && allowedOrigins === undefined) return withOneStatus(ch, project); // nothing to change
-    const updated = await projects.update(project.id, {
-      ...(name !== undefined && { name }),
-      ...(allowedOrigins !== undefined && { allowedOrigins }),
-    });
+    const updated = await projects.update(
+      project.id,
+      {
+        ...(name !== undefined && { name }),
+        ...(allowedOrigins !== undefined && { allowedOrigins }),
+      },
+      role,
+    );
     keys.invalidateProject(project.id);
     return withOneStatus(ch, updated);
   });
 
   app.post('/api/projects/:id/rotate-key', { config: { minRole: 'admin' } }, async (request) => {
-    const { project } = accessOf(request);
-    const updated = await projects.rotateKey(project.id);
+    const { project, role } = accessOf(request);
+    const updated = await projects.rotateKey(project.id, role);
     keys.invalidateProject(project.id);
     return withOneStatus(ch, updated);
   });
