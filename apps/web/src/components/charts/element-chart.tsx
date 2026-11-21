@@ -12,9 +12,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { formatCompact, formatDay } from '@/lib/format';
+import { formatCompact } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { axisProps, ChartTooltip } from './chart-tooltip';
+import { axisProps, bucketTick, ChartTooltip, CompleteBucketsNote } from './chart-tooltip';
 
 type Key = 'clicks' | 'people' | 'impressions' | 'friction';
 
@@ -25,7 +25,14 @@ const SERIES: { key: Key; label: string; color: string }[] = [
   { key: 'friction', label: 'Friction', color: 'var(--friction)' },
 ];
 
-export function ElementChart({ series }: { series: ElementDetailResponse['series'] }) {
+export function ElementChart({
+  series,
+  bucket,
+}: {
+  series: ElementDetailResponse['series'];
+  bucket: ElementDetailResponse['bucket'];
+}) {
+  const complete = series.filter((point) => !point.partial);
   const [visible, setVisible] = useState<Record<Key, boolean>>({
     clicks: true,
     people: true,
@@ -57,7 +64,7 @@ export function ElementChart({ series }: { series: ElementDetailResponse['series
       </div>
       <div className="h-56">
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={series} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+          <ComposedChart data={complete} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
             <defs>
               <linearGradient id="el-clicks" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="var(--ember)" stopOpacity={0.2} />
@@ -66,8 +73,8 @@ export function ElementChart({ series }: { series: ElementDetailResponse['series
             </defs>
             <CartesianGrid vertical={false} stroke="var(--chart-grid)" />
             <XAxis
-              dataKey="day"
-              tickFormatter={formatDay}
+              dataKey="start"
+              tickFormatter={(start: string) => bucketTick(start, bucket)}
               minTickGap={32}
               tickMargin={8}
               {...axisProps}
@@ -85,6 +92,7 @@ export function ElementChart({ series }: { series: ElementDetailResponse['series
                   active={props.active}
                   payload={props.payload as never}
                   label={props.label as string}
+                  bucket={bucket}
                   series={shown}
                 />
               )}
@@ -133,6 +141,7 @@ export function ElementChart({ series }: { series: ElementDetailResponse['series
           </ComposedChart>
         </ResponsiveContainer>
       </div>
+      {complete.length < series.length && <CompleteBucketsNote bucket={bucket} />}
     </div>
   );
 }

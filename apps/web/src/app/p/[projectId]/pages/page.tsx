@@ -46,7 +46,7 @@ export default async function PagesPage({ params, searchParams }: ProjectPagePro
       <PageHeader
         title="Pages"
         description="How long people stay on each page, how far they scroll and where they bail."
-        actions={<RangePicker value={range} />}
+        actions={<RangePicker value={range} interval={data.range} />}
       />
       {rows.length === 0 ? (
         <EmptyState

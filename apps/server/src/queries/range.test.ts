@@ -1,19 +1,23 @@
 import { describe, expect, it } from 'vitest';
+import { ToolInputError } from '../ai/tools/types';
+import { resolveWindow } from '../ai/tools/window';
 import { splitStatements } from '../clickhouse/migrate';
 import { ConfigError, loadConfig } from '../config';
-import { fillDays, parseRange } from './range';
+import { DAY_MS as DAY, fillBuckets, HOUR_MS as HOUR, parseRange, parseUtcDay } from './range';
 import { personParams } from './sessions';
 
-const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
 const NOW = new Date(Date.UTC(2026, 9, 10, 15, 30));
 
 describe('parseRange', () => {
-  it('defaults to 30 days: chart days end today, KPI window is exact', () => {
+  it('defaults to a rolling 30 days and includes both partial edge days', () => {
     const r = parseRange({}, NOW);
-    expect(r.from).toBe('2026-09-11');
-    expect(r.to).toBe('2026-10-10');
-    expect(r.days).toHaveLength(30);
+    expect(r.bounds).toEqual({
+      from: '2026-09-10T15:30:00.000Z',
+      to: '2026-10-10T15:30:00.000Z',
+    });
+    expect(r.buckets).toHaveLength(31);
+    expect(r.buckets[0]).toEqual({ start: '2026-09-10T00:00:00.000Z', partial: true });
+    expect(r.buckets.filter((b) => b.partial)).toHaveLength(2);
     expect(r.window).toEqual({
       start: NOW.getTime() - 30 * DAY,
       end: NOW.getTime(),
@@ -21,24 +25,43 @@ describe('parseRange', () => {
     });
   });
 
-  it('compares equally long windows even early in the UTC day', () => {
-    const earlyMorning = new Date(Date.UTC(2026, 9, 10, 1, 0));
-    const { window } = parseRange({ range: '7d' }, earlyMorning);
-    expect(window.end - window.start).toBe(7 * DAY);
-    expect(window.start - window.prevStart).toBe(7 * DAY);
-    expect(window.end).toBe(earlyMorning.getTime());
+  it.each([
+    ['24h', DAY],
+    ['7d', 7 * DAY],
+    ['30d', 30 * DAY],
+    ['90d', 90 * DAY],
+  ])('uses equally long rolling periods for %s', (range, length) => {
+    const { window } = parseRange({ range }, NOW);
+    expect(window.end - window.start).toBe(length);
+    expect(window.start - window.prevStart).toBe(length);
+    expect(window.end).toBe(NOW.getTime());
   });
 
-  it('treats 24h as exactly 24 hours, charted over the two days it touches', () => {
+  it('uses hourly buckets for 24h and marks partial hours at both ends', () => {
     const r = parseRange({ range: '24h' }, NOW);
-    expect(r.window.end - r.window.start).toBe(DAY);
-    expect(r.window.start - r.window.prevStart).toBe(DAY);
-    expect(r.days).toEqual(['2026-10-09', '2026-10-10']);
+    expect(r.bucket).toBe('hour');
+    expect(r.buckets).toHaveLength(25);
+    expect(r.buckets.filter((b) => b.partial)).toEqual([
+      { start: '2026-10-09T15:00:00.000Z', partial: true },
+      { start: '2026-10-10T15:00:00.000Z', partial: true },
+    ]);
+    const aligned = parseRange({ range: '24h' }, new Date(Date.UTC(2026, 9, 10, 15)));
+    expect(aligned.buckets).toHaveLength(24);
+    expect(aligned.buckets.every((b) => !b.partial)).toBe(true);
+    expect(Date.parse(aligned.buckets.at(-1)!.start)).toBe(aligned.window.end - HOUR);
   });
 
-  it('maps explicit ranges to whole days', () => {
+  it('maps explicit ranges to whole days, including the requested end date', () => {
     const r = parseRange({ from: '2026-01-01', to: '2026-01-03' }, NOW);
-    expect(r.days).toEqual(['2026-01-01', '2026-01-02', '2026-01-03']);
+    expect(r.bounds).toEqual({
+      from: '2026-01-01T00:00:00.000Z',
+      to: '2026-01-04T00:00:00.000Z',
+    });
+    expect(r.buckets).toEqual([
+      { start: '2026-01-01T00:00:00.000Z', partial: false },
+      { start: '2026-01-02T00:00:00.000Z', partial: false },
+      { start: '2026-01-03T00:00:00.000Z', partial: false },
+    ]);
     expect(r.window).toEqual({
       start: Date.UTC(2026, 0, 1),
       end: Date.UTC(2026, 0, 4),
@@ -65,13 +88,37 @@ describe('parseRange', () => {
     }
   });
 
-  it('fills missing days', () => {
-    const filled = fillDays(['a', 'b', 'c'], [{ day: 'b', n: 2 }], (day) => ({ day, n: 0 }));
-    expect(filled).toEqual([
-      { day: 'a', n: 0 },
-      { day: 'b', n: 2 },
-      { day: 'c', n: 0 },
+  it('fills missing buckets without losing partial markers', () => {
+    const buckets = [
+      { start: 'a', partial: true },
+      { start: 'b', partial: false },
+    ];
+    expect(fillBuckets(buckets, [{ start: 'b', n: 2 }], (start) => ({ start, n: 0 }))).toEqual([
+      { start: 'a', n: 0, partial: true },
+      { start: 'b', n: 2, partial: false },
     ]);
+  });
+});
+
+describe('UTC date validation', () => {
+  it.each(['2026-02-31', '2025-02-29', '2026-04-31', '2026-2-01', '2026-01-01Z'])(
+    'rejects impossible or malformed calendar dates (%s) in the dashboard and assistant',
+    (date) => {
+      expect(parseUtcDay(date)).toBeNull();
+      expect(() => parseRange({ from: date, to: date }, NOW)).toThrow(
+        expect.objectContaining({ status: 400 }),
+      );
+      expect(() => resolveWindow({ from: date }, NOW.getTime())).toThrow(ToolInputError);
+    },
+  );
+
+  it('accepts a real leap day', () => {
+    const start = Date.UTC(2024, 1, 29);
+    expect(parseUtcDay('2024-02-29')).toBe(start);
+    expect(resolveWindow({ from: '2024-02-29' }, NOW.getTime())).toMatchObject({
+      start,
+      end: start + DAY,
+    });
   });
 });
 

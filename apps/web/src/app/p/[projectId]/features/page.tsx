@@ -4,8 +4,8 @@ import type {
   ElementKind,
   ElementSort,
   ElementsQuery,
-  ElementsResponse,
   PagesResponse,
+  RangedElementsResponse,
   RangeQuery,
 } from '@clicklore/protocol/api';
 import { MousePointerClick } from 'lucide-react';
@@ -33,8 +33,6 @@ import { parseRange, rangeQuery } from '@/lib/range';
 export const metadata: Metadata = { title: 'Features' };
 
 const PAGE_SIZE = 50;
-/** The elements API has no area filter, so an area view filters the top elements in the page. */
-const AREA_SCAN_LIMIT = 200;
 const FILTERS: ElementFilter[] = ['all', 'unused', 'friction'];
 const SORTS: ElementSort[] = ['clicks', 'people', 'usage', 'friction', 'impressions'];
 
@@ -42,7 +40,7 @@ const FILTER_COPY: Record<ElementFilter, { label: string; empty: string }> = {
   all: { label: 'All', empty: 'No interactive elements recorded in this period.' },
   unused: {
     label: 'Unused',
-    empty: 'Every element people saw got clicked at least by someone. Nothing is being ignored.',
+    empty: 'No feature with a recorded impression or click had a usage rate below 5%.',
   },
   friction: { label: 'With friction', empty: 'No element caused friction in this period.' },
 };
@@ -62,33 +60,25 @@ export default async function FeaturesPage({ params, searchParams }: ProjectPage
   const offset = intParam(sp.offset, 0);
   const pathname = `${base}/features`;
 
-  const [fetched, pages, insights] = await Promise.all([
-    apiFetch<ElementsResponse>(`/api/projects/${projectId}/elements`, {
-      query: (area
-        ? { range, filter, sort, route, kind, q, limit: AREA_SCAN_LIMIT, offset: 0 }
-        : {
-            range,
-            filter,
-            sort,
-            route,
-            kind,
-            q,
-            limit: PAGE_SIZE,
-            offset,
-          }) satisfies ElementsQuery,
+  const [data, pages, insights] = await Promise.all([
+    apiFetch<RangedElementsResponse>(`/api/projects/${projectId}/elements`, {
+      query: {
+        range,
+        filter,
+        sort,
+        route,
+        area,
+        kind,
+        q,
+        limit: PAGE_SIZE,
+        offset,
+      } satisfies ElementsQuery,
     }),
     apiFetch<PagesResponse>(`/api/projects/${projectId}/pages`, {
       query: { range } satisfies RangeQuery,
     }),
     getInsights(projectId),
   ]);
-  const data: ElementsResponse = area
-    ? paginate(
-        fetched.rows.filter((row) => insights.byId.get(row.id)?.area === area),
-        offset,
-      )
-    : fetched;
-
   const rangeQs = rangeQuery(range);
   const sortProps = { current: sort, pathname, searchParams: sp };
 
@@ -97,7 +87,7 @@ export default async function FeaturesPage({ params, searchParams }: ProjectPage
       <PageHeader
         title="Features"
         description="Every button, link and field in your app, and how much people use it."
-        actions={<RangePicker value={range} />}
+        actions={<RangePicker value={range} interval={data.range} />}
       />
 
       <TabLinks
@@ -159,18 +149,26 @@ export default async function FeaturesPage({ params, searchParams }: ProjectPage
                 <SortHeader label="Clicks" value="clicks" {...sortProps} />
               </TableHead>
               <TableHead className="text-right">
-                <SortHeader label="People" value="people" {...sortProps} />
+                <SortHeader label="Clickers" value="people" {...sortProps} />
               </TableHead>
-              <TableHead className="hidden text-right lg:table-cell">
-                <SortHeader label="Seen by" value="impressions" {...sortProps} />
+              <TableHead
+                className="hidden text-right lg:table-cell"
+                title="People with a recorded impression. Sorts by impression count."
+              >
+                <SortHeader label="Viewers" value="impressions" {...sortProps} />
               </TableHead>
-              <TableHead>
+              <TableHead title="Share of people with an impression or click who clicked">
                 <SortHeader label="Usage" value="usage" {...sortProps} />
               </TableHead>
               <TableHead>
                 <SortHeader label="Friction" value="friction" {...sortProps} />
               </TableHead>
-              <TableHead className="hidden md:table-cell">Trend</TableHead>
+              <TableHead
+                className="hidden md:table-cell"
+                title={`Clicks per complete UTC ${data.bucket}`}
+              >
+                Trend
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -198,7 +196,10 @@ export default async function FeaturesPage({ params, searchParams }: ProjectPage
                   <FrictionBadge friction={row.friction} total={row.frictionTotal} />
                 </TableCell>
                 <TableCell className="hidden md:table-cell">
-                  <Sparkline values={row.spark} tone={row.clicks === 0 ? 'muted' : 'ember'} />
+                  <Sparkline
+                    values={row.spark.filter((_, i) => !data.buckets[i]?.partial)}
+                    tone={row.clicks === 0 ? 'muted' : 'ember'}
+                  />
                 </TableCell>
               </TableRow>
             ))}
@@ -215,8 +216,4 @@ export default async function FeaturesPage({ params, searchParams }: ProjectPage
       />
     </>
   );
-}
-
-function paginate(rows: ElementsResponse['rows'], offset: number): ElementsResponse {
-  return { rows: rows.slice(offset, offset + PAGE_SIZE), total: rows.length };
 }

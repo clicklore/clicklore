@@ -12,7 +12,7 @@ import { eventDetail } from './detail';
 import { describe, loadDescriptors } from './element-lookup';
 import { queryPeople } from './people';
 import type { DayRange } from './range';
-import { EVENTS_RANGE } from './sql';
+import { EXACT_EVENTS_RANGE, rangeParams } from './sql';
 
 interface SessionAgg {
   session_id: string;
@@ -70,14 +70,14 @@ export async function queryPersonDetail(
   range: DayRange,
   personId: string,
 ): Promise<PersonDetailResponse> {
-  const params = { project: projectId, from: range.from, to: range.to, ...personParams(personId) };
+  const params = { ...rangeParams(projectId, range), ...personParams(personId) };
   const [people, top, sessions] = await Promise.all([
     queryPeople(ch, projectId, range, { personId, limit: 1, offset: 0 }),
     select<{ element_id: number; n: number }>(
       ch,
       `SELECT element_id, count() AS n
        FROM events
-       WHERE ${EVENTS_RANGE} AND type = 'click' AND ${PERSON_MATCH}
+       WHERE ${EXACT_EVENTS_RANGE} AND type = 'click' AND ${PERSON_MATCH}
        GROUP BY element_id ORDER BY n DESC LIMIT 10`,
       params,
     ),
@@ -93,9 +93,9 @@ export async function queryPersonDetail(
          AND session_id IN (SELECT session_id FROM sessions
                             WHERE project_id = {project:UInt32}
                               AND (user_id = {person:String} OR ({anonOk:UInt8} = 1 AND anon_id = {anon:UUID}))
-                              AND toDate(end_ts) >= {from:Date})
+                              AND end_ts >= {start:DateTime64(3, 'UTC')})
        GROUP BY session_id
-       HAVING toDate(s_start) <= {to:Date} AND toDate(s_end) >= {from:Date}
+       HAVING s_start < {end:DateTime64(3, 'UTC')} AND s_end >= {start:DateTime64(3, 'UTC')}
        ORDER BY s_start DESC
        LIMIT 50`,
       params,
@@ -109,6 +109,7 @@ export async function queryPersonDetail(
     top.map((r) => r.element_id),
   );
   return {
+    range: range.bounds,
     person,
     topElements: top.map((r) => ({ element: describe(descriptors, r.element_id), clicks: r.n })),
     sessions: sessions.map(toSessionRow),

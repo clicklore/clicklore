@@ -4,8 +4,9 @@ import { type ClickHouseClient, chTimeToIso, select } from '../clickhouse/client
 import { notFound } from '../http/errors';
 import { eventDetail } from './detail';
 import { queryElements } from './elements';
-import { type DayRange, fillDays } from './range';
-import { EVENTS_RANGE, FRICTION_IN, FRICTION_SUM_TOTAL, ROLLUP_RANGE } from './sql';
+import { type DayRange, fillBuckets } from './range';
+import { elementSource } from './rollups';
+import { EXACT_EVENTS_RANGE, FRICTION_IN, FRICTION_SUM_TOTAL, rangeParams } from './sql';
 
 export async function queryElementDetail(
   ch: ClickHouseClient,
@@ -13,7 +14,8 @@ export async function queryElementDetail(
   range: DayRange,
   elementId: number,
 ): Promise<ElementDetailResponse> {
-  const params = { project: projectId, from: range.from, to: range.to, el: elementId };
+  const params = { ...rangeParams(projectId, range), el: elementId };
+  const source = elementSource(range, 'element_id = {el:UInt64}');
   const [summary, series, byRoute, labels, topPeople, recentFriction] = await Promise.all([
     queryElements(ch, projectId, range, {
       filter: 'all',
@@ -23,21 +25,20 @@ export async function queryElementDetail(
       elementId,
     }),
     select<{
-      day: string;
+      bucket: string;
       n_clicks: number;
       n_people: number;
       n_impressions: number;
       n_friction: number;
     }>(
       ch,
-      `SELECT day,
+      `SELECT bucket,
               sum(clicks) AS n_clicks,
               uniqMerge(clickers) AS n_people,
               sum(impressions) AS n_impressions,
               ${FRICTION_SUM_TOTAL} AS n_friction
-       FROM element_daily
-       WHERE ${ROLLUP_RANGE} AND element_id = {el:UInt64}
-       GROUP BY day ORDER BY day`,
+       FROM ${source}
+       GROUP BY bucket`,
       params,
     ),
     select<{ route: string; n_clicks: number; n_people: number; n_impressions: number }>(
@@ -46,8 +47,7 @@ export async function queryElementDetail(
               sum(clicks) AS n_clicks,
               uniqMerge(clickers) AS n_people,
               sum(impressions) AS n_impressions
-       FROM element_daily
-       WHERE ${ROLLUP_RANGE} AND element_id = {el:UInt64}
+       FROM ${source}
        GROUP BY route ORDER BY n_clicks DESC, n_impressions DESC`,
       params,
     ),
@@ -55,7 +55,7 @@ export async function queryElementDetail(
       ch,
       `SELECT label, count() AS n
        FROM events
-       WHERE ${EVENTS_RANGE} AND type = 'click' AND element_id = {el:UInt64}
+       WHERE ${EXACT_EVENTS_RANGE} AND type = 'click' AND element_id = {el:UInt64}
        GROUP BY label ORDER BY n DESC LIMIT 20`,
       params,
     ),
@@ -63,7 +63,7 @@ export async function queryElementDetail(
       ch,
       `SELECT person, max(user_id) AS uid, count() AS n, max(ts) AS last_ts
        FROM events
-       WHERE ${EVENTS_RANGE} AND type = 'click' AND element_id = {el:UInt64}
+       WHERE ${EXACT_EVENTS_RANGE} AND type = 'click' AND element_id = {el:UInt64}
        GROUP BY person ORDER BY n DESC, last_ts DESC LIMIT 10`,
       params,
     ),
@@ -81,7 +81,7 @@ export async function queryElementDetail(
       `SELECT type, ts, person, session_id,
               message, status, duration_ms, count
        FROM events
-       WHERE ${EVENTS_RANGE} AND type IN (${FRICTION_IN}) AND element_id = {el:UInt64}
+       WHERE ${EXACT_EVENTS_RANGE} AND type IN (${FRICTION_IN}) AND element_id = {el:UInt64}
        ORDER BY ts DESC LIMIT 20`,
       params,
     ),
@@ -92,17 +92,19 @@ export async function queryElementDetail(
   const defaultLabel = element.label ?? '(no label)';
 
   return {
+    range: range.bounds,
+    bucket: range.bucket,
     element,
-    series: fillDays(
-      range.days,
+    series: fillBuckets(
+      range.buckets,
       series.map((r) => ({
-        day: r.day,
+        start: chTimeToIso(r.bucket),
         clicks: r.n_clicks,
         people: r.n_people,
         impressions: r.n_impressions,
         friction: r.n_friction,
       })),
-      (day) => ({ day, clicks: 0, people: 0, impressions: 0, friction: 0 }),
+      (start) => ({ start, clicks: 0, people: 0, impressions: 0, friction: 0 }),
     ),
     byRoute: byRoute
       .filter((r) => r.route !== '')

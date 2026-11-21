@@ -1,5 +1,7 @@
 import { FRICTION_TYPES, type FrictionType } from '@clicklore/protocol';
-import type { FrictionCounts } from '@clicklore/protocol/api';
+import type { BucketUnit, FrictionCounts } from '@clicklore/protocol/api';
+import { msToChTime } from '../clickhouse/client';
+import { ceilBucket, DAY_MS, type DayRange, floorBucket, isoDay } from './range';
 
 /**
  * Static SQL fragments shared by queries. These are built only from compile-time constants;
@@ -11,11 +13,39 @@ export const FRICTION_IN = FRICTION_TYPES.map((t) => `'${t}'`).join(', ');
 
 /** Common predicate for rollup tables keyed by `(project_id, day, ...)`. */
 export const ROLLUP_RANGE =
-  'project_id = {project:UInt32} AND day BETWEEN {from:Date} AND {to:Date}';
+  'project_id = {project:UInt32} AND day >= {wholeFrom:Date} AND day < {wholeTo:Date}';
 
-/** Same for the raw `events` table. */
+/** Calendar-day predicate for the legacy captured-input queries. */
 export const EVENTS_RANGE =
   'project_id = {project:UInt32} AND toDate(ts) BETWEEN {from:Date} AND {to:Date}';
+
+export const EXACT_EVENTS_RANGE = `project_id = {project:UInt32}
+  AND toDate(ts) BETWEEN {fromDay:Date} AND {toDay:Date}
+  AND ts >= {start:DateTime64(3, 'UTC')} AND ts < {end:DateTime64(3, 'UTC')}`;
+
+export function rangeParams(project: number, range: DayRange) {
+  const { start, end } = range.window;
+  return {
+    project,
+    fromDay: isoDay(start),
+    toDay: isoDay(end - 1),
+    start: msToChTime(start),
+    end: msToChTime(end),
+    wholeFrom: isoDay(ceilBucket(start, DAY_MS)),
+    wholeTo: isoDay(floorBucket(end, DAY_MS)),
+  };
+}
+
+/** SQL timestamp for the start of an hour or day. Column names here are static. */
+export function bucketSql(bucket: BucketUnit, column: 'ts' | 'hour' | 'day'): string {
+  const expr =
+    column === 'day' ? column : `${bucket === 'hour' ? 'toStartOfHour' : 'toDate'}(${column})`;
+  return `toDateTime64(${expr}, 3, 'UTC')`;
+}
+
+/** The two states both contain person_hash values. Merge across columns as well as rows. */
+export const ELEMENT_AUDIENCE = 'uniqMergeArray([clickers, viewers])';
+export const UNUSED_ELEMENT = 'n_audience > 0 AND usage_rate < 0.05';
 
 /** `sum(rage_click) AS f_rage_click, ...` over element_daily */
 export const FRICTION_SUMS = FRICTION_TYPES.map((t) => `sum(${t}) AS f_${t}`).join(',\n  ');

@@ -1,4 +1,4 @@
-import type { ElementDetailResponse, Range, RangeQuery } from '@clicklore/protocol/api';
+import type { ElementDetailResponse, ElementRow, Range, RangeQuery } from '@clicklore/protocol/api';
 import type { Metadata } from 'next';
 import { cache } from 'react';
 import { BackLink } from '@/components/back-link';
@@ -73,7 +73,7 @@ export default async function ElementPage({ params, searchParams }: Props) {
             )}
           </>
         }
-        actions={<RangePicker value={range} />}
+        actions={<RangePicker value={range} interval={data.range} />}
       />
 
       <StatStrip
@@ -81,7 +81,7 @@ export default async function ElementPage({ params, searchParams }: Props) {
         stats={[
           { label: 'Clicks', value: formatCompact(el.clicks) },
           { label: 'People who clicked', value: formatCompact(el.people) },
-          { label: 'People who saw it', value: formatCompact(el.viewers) },
+          { label: 'People with an impression', value: formatCompact(el.viewers) },
           { label: 'Usage rate', value: formatPercent(el.usageRate) },
           {
             label: 'People with friction',
@@ -97,10 +97,10 @@ export default async function ElementPage({ params, searchParams }: Props) {
       <div className="grid gap-5 lg:grid-cols-3">
         <section className="rounded-lg border bg-card p-4 lg:col-span-2">
           <h2 className="mb-3 text-[13px] font-medium">Activity</h2>
-          <ElementChart series={data.series} />
+          <ElementChart series={data.series} bucket={data.bucket} />
         </section>
         <div className="flex flex-col gap-5">
-          <UsageFunnel viewers={el.viewers} people={el.people} />
+          <UsageFunnel audience={el.audience} people={el.people} usageRate={el.usageRate} />
           <section className="rounded-lg border bg-card p-4 text-[13px]">
             <h2 className="mb-3 font-medium">Details</h2>
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
@@ -225,19 +225,22 @@ function Detail({
   );
 }
 
-function UsageFunnel({ viewers, people }: { viewers: number; people: number }) {
-  const rate = viewers > 0 ? people / viewers : null;
+function UsageFunnel({
+  audience,
+  people,
+  usageRate,
+}: Pick<ElementRow, 'audience' | 'people' | 'usageRate'>) {
   const steps = [
-    { label: 'Saw it', value: viewers, width: 1 },
-    { label: 'Clicked it', value: people, width: viewers > 0 ? people / viewers : 0 },
+    { label: 'Saw or clicked it', value: audience, width: audience > 0 ? 1 : 0 },
+    { label: 'Clicked it', value: people, width: usageRate ?? 0 },
   ];
   return (
     <section className="rounded-lg border bg-card p-4">
       <div className="mb-3 flex items-baseline justify-between">
-        <h2 className="text-[13px] font-medium">Saw → clicked</h2>
+        <h2 className="text-[13px] font-medium">Audience and clickers</h2>
         <span className="text-xs text-muted-foreground">
-          <span className="font-semibold text-foreground tabular">{formatPercent(rate)}</span>{' '}
-          conversion
+          <span className="font-semibold text-foreground tabular">{formatPercent(usageRate)}</span>{' '}
+          clicked
         </span>
       </div>
       <div className="space-y-2.5">
@@ -258,9 +261,9 @@ function UsageFunnel({ viewers, people }: { viewers: number; people: number }) {
           </div>
         ))}
       </div>
-      {viewers > 0 && rate !== null && rate < 0.05 && (
+      {usageRate !== null && usageRate < 0.05 && (
         <p className="mt-3 rounded-md bg-ember-soft px-2.5 py-1.5 text-xs text-ember-strong dark:text-ember">
-          Most people who see this never use it. It may be hard to notice, or not needed.
+          Fewer than 5% of the audience clicked in this period.
         </p>
       )}
     </section>

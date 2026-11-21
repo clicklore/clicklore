@@ -1,9 +1,10 @@
 import { ELEMENT_KINDS, type ElementKind } from '@clicklore/protocol';
 import type {
   ElementFilter,
+  ElementInsight,
   ElementRow,
   ElementSort,
-  ElementsResponse,
+  RangedElementsResponse,
 } from '@clicklore/protocol/api';
 import { type ClickHouseClient, chTimeToIso, select } from '../clickhouse/client';
 import { badRequest } from '../http/errors';
@@ -11,18 +12,24 @@ import { describe, loadDescriptors } from './element-lookup';
 import { pageTotal } from './paging';
 import { boundedInt, optionalText } from './params';
 import type { DayRange } from './range';
+import { elementSource } from './rollups';
 import {
+  ELEMENT_AUDIENCE,
   FRICTION_SUMS,
   FRICTION_TOTAL,
   type FrictionSumRow,
   frictionCounts,
-  ROLLUP_RANGE,
+  rangeParams,
+  UNUSED_ELEMENT,
 } from './sql';
 
 export interface ElementsParams {
   filter: ElementFilter;
   sort: ElementSort;
   route?: string;
+  area?: string;
+  /** Project-scoped element ids resolved from the exact area by the route. */
+  areaIds?: number[];
   kind?: ElementKind;
   q?: string;
   limit: number;
@@ -31,19 +38,16 @@ export interface ElementsParams {
   elementId?: number;
 }
 
-/** An element counts as "unused" when people see it but (almost) nobody clicks it. */
-const UNUSED_USAGE_RATE = 0.05;
-
 const FILTERS: Record<ElementFilter, string> = {
   all: '1',
-  unused: `n_viewers > 0 AND (n_clicks = 0 OR n_people / n_viewers < ${UNUSED_USAGE_RATE})`,
+  unused: UNUSED_ELEMENT,
   friction: 'friction_total > 0',
 };
 
 const SORTS: Record<ElementSort, string> = {
   clicks: 'n_clicks DESC, n_people DESC',
   people: 'n_people DESC, n_clicks DESC',
-  usage: 'usage_rate DESC, n_viewers DESC',
+  usage: 'usage_rate DESC, n_audience DESC',
   friction: 'n_friction_people DESC, friction_total DESC',
   impressions: 'n_impressions DESC, n_viewers DESC',
 };
@@ -71,6 +75,7 @@ export function parseElementsParams(query: Record<string, unknown>): ElementsPar
     filter,
     sort,
     route: optionalText(query.route, 300),
+    area: optionalText(query.area, 100),
     kind: kind as ElementKind | undefined,
     q: optionalText(query.q, 100),
     limit: boundedInt(query.limit, 50, 1, 200),
@@ -85,6 +90,8 @@ interface AggRow extends FrictionSumRow {
   n_people: number;
   n_impressions: number;
   n_viewers: number;
+  n_audience: number;
+  usage_rate: number | null;
   friction_total: number;
   n_friction_people: number;
   first_ts: string;
@@ -97,8 +104,12 @@ export async function queryElements(
   projectId: number,
   range: DayRange,
   params: ElementsParams,
-): Promise<ElementsResponse> {
-  const conditions = [ROLLUP_RANGE];
+): Promise<RangedElementsResponse> {
+  const interval = { range: range.bounds, bucket: range.bucket, buckets: range.buckets };
+  if (params.areaIds?.length === 0) return { ...interval, rows: [], total: 0 };
+
+  const conditions = ['1'];
+  if (params.areaIds !== undefined) conditions.push('element_id IN {areaIds:Array(UInt64)}');
   if (params.route !== undefined) conditions.push('route = {route:String}');
   if (params.elementId !== undefined) conditions.push('element_id = {el:UInt64}');
   if (params.kind !== undefined || params.q !== undefined) {
@@ -125,20 +136,19 @@ export async function queryElements(
       uniqMerge(clickers) AS n_people,
       sum(impressions) AS n_impressions,
       uniqMerge(viewers) AS n_viewers,
-      if(n_viewers = 0, 0, least(n_people / n_viewers, 1)) AS usage_rate,
+      ${ELEMENT_AUDIENCE} AS n_audience,
+      n_people / nullIf(n_audience, 0) AS usage_rate,
       ${FRICTION_SUMS},
       ${FRICTION_TOTAL} AS friction_total,
       uniqMerge(friction_people) AS n_friction_people,
       min(first_ts) AS first_ts,
       max(last_ts) AS last_ts
-    FROM element_daily
-    WHERE ${conditions.join(' AND ')}
+    FROM ${elementSource(range, conditions.join(' AND '))}
     GROUP BY element_id
     HAVING ${FILTERS[params.filter]}`;
   const queryParams = {
-    project: projectId,
-    from: range.from,
-    to: range.to,
+    ...rangeParams(projectId, range),
+    areaIds: params.areaIds,
     route: params.route,
     el: params.elementId,
     kind: params.kind,
@@ -160,10 +170,11 @@ export async function queryElements(
   const ids = rows.map((r) => r.element_id);
   const [descriptors, sparks] = await Promise.all([
     loadDescriptors(ch, projectId, ids),
-    loadSparks(ch, projectId, range, ids),
+    loadSparks(ch, projectId, range, ids, params.route),
   ]);
 
   return {
+    ...interval,
     rows: rows.map((r) =>
       toElementRow(r, describe(descriptors, r.element_id), sparks.get(r.element_id), range),
     ),
@@ -176,24 +187,22 @@ async function loadSparks(
   projectId: number,
   range: DayRange,
   ids: number[],
+  route: string | undefined,
 ): Promise<Map<number, Map<string, number>>> {
   const out = new Map<number, Map<string, number>>();
   if (ids.length === 0) return out;
-  const rows = await select<{ element_id: number; day: string; n: number }>(
+  const where = `element_id IN {ids:Array(UInt64)}${route === undefined ? '' : ' AND route = {route:String}'}`;
+  const rows = await select<{ element_id: number; bucket: string; n: number }>(
     ch,
-    `SELECT element_id, day, sum(clicks) AS n
-     FROM element_daily
-     WHERE ${ROLLUP_RANGE} AND element_id IN {ids:Array(UInt64)}
-     GROUP BY element_id, day`,
-    { project: projectId, from: range.from, to: range.to, ids },
+    `SELECT element_id, bucket, sum(clicks) AS n
+     FROM ${elementSource(range, where)}
+     GROUP BY element_id, bucket`,
+    { ...rangeParams(projectId, range), ids, route },
   );
   for (const r of rows) {
-    let byDay = out.get(r.element_id);
-    if (!byDay) {
-      byDay = new Map();
-      out.set(r.element_id, byDay);
-    }
-    byDay.set(r.day, r.n);
+    const byBucket = out.get(r.element_id) ?? new Map<string, number>();
+    byBucket.set(chTimeToIso(r.bucket), r.n);
+    out.set(r.element_id, byBucket);
   }
   return out;
 }
@@ -211,12 +220,42 @@ function toElementRow(
     people: r.n_people,
     impressions: r.n_impressions,
     viewers: r.n_viewers,
-    usageRate: r.n_viewers === 0 ? null : Math.min(r.n_people / r.n_viewers, 1),
+    audience: r.n_audience,
+    usageRate: r.usage_rate,
     friction: frictionCounts(r),
     frictionTotal: r.friction_total,
     frictionPeople: r.n_friction_people,
-    spark: range.days.map((day) => spark?.get(day) ?? 0),
+    spark: range.buckets.map(({ start }) => spark?.get(start) ?? 0),
     firstSeen: chTimeToIso(r.first_ts),
     lastSeen: chTimeToIso(r.last_ts),
   };
+}
+
+/** Overview area totals include every classified element active in the interval. */
+export async function queryFeatureAreas(
+  ch: ClickHouseClient,
+  projectId: number,
+  range: DayRange,
+  insights: ElementInsight[],
+): Promise<Array<{ area: string; clicks: number; elements: number; unused: number }>> {
+  if (insights.length === 0) return [];
+  return select(
+    ch,
+    `SELECT transform(element_id, {areaIds:Array(UInt64)}, {areas:Array(String)}, '') AS area,
+            sum(n_clicks) AS clicks, count() AS elements, countIf(${UNUSED_ELEMENT}) AS unused
+     FROM (
+       SELECT element_id, sum(clicks) AS n_clicks, uniqMerge(clickers) AS n_people,
+              ${ELEMENT_AUDIENCE} AS n_audience, n_people / nullIf(n_audience, 0) AS usage_rate
+       FROM ${elementSource(range, 'element_id IN {areaIds:Array(UInt64)}')}
+       GROUP BY element_id
+     )
+     GROUP BY area
+     ORDER BY clicks DESC, area
+     LIMIT 5`,
+    {
+      ...rangeParams(projectId, range),
+      areaIds: insights.map((i) => Number.parseInt(i.elementId, 36)),
+      areas: insights.map((i) => i.area),
+    },
+  );
 }
