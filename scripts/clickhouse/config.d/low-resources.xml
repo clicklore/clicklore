@@ -1,0 +1,39 @@
+<!-- Mounted into config.d by scripts/infra.mjs.
+
+     Server limits sized so a box with 4 GB of RAM can run ClickHouse next to Postgres, the server
+     and the dashboard. The image's defaults assume a dedicated machine (caches of 5 GB each, 90 %
+     of RAM for queries, 16 merge threads). Dev and demo data volumes are tiny, so nothing here is
+     noticeably slower. The per-query thread cap lives in users.d/low-resources.xml (it is a user
+     profile setting, which config.d cannot set). -->
+<clickhouse>
+  <!-- Memory: the whole server stops at half of RAM (the container's limit when one is set), and
+       background merges/mutations at a quarter of it. -->
+  <max_server_memory_usage_to_ram_ratio>0.5</max_server_memory_usage_to_ram_ratio>
+  <merges_mutations_memory_usage_to_ram_ratio>0.25</merges_mutations_memory_usage_to_ram_ratio>
+
+  <!-- Caches (upper bounds; they only fill with use). -->
+  <mark_cache_size>268435456</mark_cache_size>                   <!-- 256 MiB, default 5 GiB -->
+  <primary_index_cache_size>134217728</primary_index_cache_size> <!-- 128 MiB, default 5 GiB -->
+  <index_mark_cache_size>67108864</index_mark_cache_size>        <!-- 64 MiB, default 5 GiB -->
+  <!-- Only used by queries that set use_uncompressed_cache; the image reserves 8 GiB for it. -->
+  <uncompressed_cache_size>0</uncompressed_cache_size>
+  <query_cache>
+    <max_size_in_bytes>67108864</max_size_in_bytes>              <!-- 64 MiB, default 1 GiB -->
+  </query_cache>
+
+  <!-- Background threads. Merges and mutations share background_pool_size *
+       background_merges_mutations_concurrency_ratio (4 * 2 = 8) slots. -->
+  <background_pool_size>4</background_pool_size>
+  <background_common_pool_size>4</background_common_pool_size>
+  <background_move_pool_size>2</background_move_pool_size>
+  <background_fetches_pool_size>2</background_fetches_pool_size>
+  <background_schedule_pool_size>64</background_schedule_pool_size>
+
+  <!-- MergeTree refuses to load tables when these exceed the 8 slots above (defaults 20, 8, 25).
+       They are how many free slots a mutation / a large merge / OPTIMIZE needs before it starts. -->
+  <merge_tree>
+    <number_of_free_entries_in_pool_to_execute_mutation>4</number_of_free_entries_in_pool_to_execute_mutation>
+    <number_of_free_entries_in_pool_to_lower_max_size_of_merge>2</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
+    <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>4</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
+  </merge_tree>
+</clickhouse>

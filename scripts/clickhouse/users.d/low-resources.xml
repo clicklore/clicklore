@@ -1,0 +1,11 @@
+<!-- Mounted into users.d by scripts/infra.mjs; the per-query half of config.d/low-resources.xml.
+     The user created from CLICKHOUSE_USER uses the `default` profile. -->
+<clickhouse>
+  <profiles>
+    <default>
+      <!-- Threads per query (default: one per CPU core). Each thread carries its own
+           aggregation state, so this also bounds per-query memory. -->
+      <max_threads>4</max_threads>
+    </default>
+  </profiles>
+</clickhouse>
