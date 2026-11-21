@@ -9,7 +9,14 @@ import { Label } from '@/components/ui/label';
 import { ApiRequestError } from '@/lib/api-error';
 import { clientApi } from '@/lib/client-api';
 
-export function CreateProjectForm({ onCreated }: { onCreated?: () => void }) {
+export function CreateProjectForm({
+  workspaceId,
+  onCreated,
+}: {
+  /** where to create it; the server picks the user's first managed workspace when unset */
+  workspaceId?: string;
+  onCreated?: () => void;
+}) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -21,7 +28,7 @@ export function CreateProjectForm({ onCreated }: { onCreated?: () => void }) {
     setPending(true);
     setError(null);
     try {
-      const body: CreateProjectRequest = { name };
+      const body: CreateProjectRequest = { name, ...(workspaceId && { workspaceId }) };
       const project = await clientApi<Project>('/api/projects', { body });
       onCreated?.();
       router.push(`/p/${project.id}/settings`);

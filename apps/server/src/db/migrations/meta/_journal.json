@@ -29,6 +29,13 @@
       "when": 1795226367854,
       "tag": "0003_ai_budget_reservations",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795228180403,
+      "tag": "0004_invites",
+      "breakpoints": true
     }
   ]
 }

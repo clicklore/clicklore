@@ -55,6 +55,11 @@ export interface SignupRequest {
   name: string;
   email: string;
   password: string;
+  /**
+   * Invite token: the account joins the invite's workspace (instead of getting its own) and is
+   * created whatever `SIGNUP_MODE` says.
+   */
+  invite?: string;
 }
 
 export interface LoginRequest {
@@ -67,19 +72,133 @@ export interface MeResponse {
   workspaces: Workspace[];
 }
 
+/** `POST /api/auth/password`: signs out every other session of the user. */
+export interface ChangePasswordRequest {
+  currentPassword: string;
+  newPassword: string;
+}
+
+/**
+ * Who may create an account without an invite (each such signup gets its own workspace):
+ * - `first-user`: only while the instance has no users, so the first person becomes the owner;
+ * - `open`: anyone who can reach the dashboard;
+ * - `closed`: nobody.
+ */
+export type SignupMode = 'first-user' | 'open' | 'closed';
+
+/** `GET /api/auth/signup`: whether `POST /api/auth/signup` accepts a visitor without an invite. */
+export interface SignupState {
+  /** configured `SIGNUP_MODE` */
+  mode: SignupMode;
+  /** a visitor (without an invite) may create an account now */
+  open: boolean;
+  /** no account exists yet: the next signup becomes the instance's first owner */
+  bootstrap: boolean;
+}
+
 // ---------------------------------------------------------------- workspaces & projects
 
+/**
+ * Workspace roles. Every member of a workspace sees all of its projects (there are no
+ * per-project permissions); owners and admins also change project settings, create projects,
+ * invite people and manage members. Only owners can make or remove owners.
+ */
 export type Role = 'owner' | 'admin' | 'member';
 
 export interface Workspace {
   id: string;
   name: string;
+  /** the caller's role */
   role: Role;
+}
+
+export interface UpdateWorkspaceRequest {
+  name: string;
+}
+
+export interface WorkspaceMember {
+  userId: string;
+  name: string;
+  email: string;
+  role: Role;
+  joinedAt: string;
+}
+
+/** `GET /api/workspaces/:id/members` (any member). */
+export interface MembersResponse {
+  workspace: Workspace;
+  members: WorkspaceMember[];
+}
+
+/** `PATCH /api/workspaces/:id/members/:userId` (owner/admin). */
+export interface UpdateMemberRequest {
+  role: Role;
+}
+
+/** Roles an invite can grant. */
+export type InviteRole = 'admin' | 'member';
+
+export interface Invite {
+  id: string;
+  role: InviteRole;
+  /** only an account with this email can accept; null: anyone with the link */
+  email: string | null;
+  createdAt: string;
+  expiresAt: string;
+  /** name of the member who created it (null when created by the admin CLI or since removed) */
+  createdBy: string | null;
+}
+
+/** `GET /api/workspaces/:id/invites` (owner/admin): open invites (not used, revoked or expired). */
+export interface InvitesResponse {
+  invites: Invite[];
+}
+
+/** `POST /api/workspaces/:id/invites` (owner/admin). */
+export interface CreateInviteRequest {
+  role: InviteRole;
+  email?: string;
+  /** 1-30, default 7 */
+  expiresInDays?: number;
+}
+
+/** The one-time link is returned only here; the server keeps a hash of its token. */
+export interface CreatedInvite {
+  invite: Invite;
+  url: string;
+}
+
+/**
+ * Body of `POST /api/invites/preview` and `POST /api/invites/accept`. The token travels in the
+ * body (never in a URL), so it does not end up in access logs.
+ */
+export interface InviteTokenRequest {
+  token: string;
+}
+
+/** `POST /api/invites/preview` (public): what accepting the invite would do. */
+export interface InvitePreview {
+  workspace: { id: string; name: string };
+  role: InviteRole;
+  email: string | null;
+  expiresAt: string;
+  invitedBy: string | null;
+  /** the signed-in user, if any */
+  user: User | null;
+  /** the signed-in user already belongs to the workspace */
+  alreadyMember: boolean;
+}
+
+/** `POST /api/invites/accept` (signed in). */
+export interface AcceptInviteResponse {
+  workspace: Workspace;
 }
 
 export interface Project {
   id: number;
   workspaceId: string;
+  /** the caller's role in the project's workspace */
+  role: Role;
   name: string;
   /** public ingest key, safe to embed in browser code */
   key: string;

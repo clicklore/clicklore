@@ -1,8 +1,9 @@
 import { defineConfig } from 'tsdown';
 
 export default defineConfig({
-  // The demo seed (`pnpm … seed`, run with tsx) stays out of the build and the release image.
-  entry: ['src/main.ts', 'src/migrate.ts'],
+  // The demo seed (`pnpm … seed`, run with tsx) stays out of the build and the release image;
+  // the operator CLI (`node dist/cli.js`) ships in it.
+  entry: ['src/main.ts', 'src/migrate.ts', 'src/cli.ts'],
   format: 'esm',
   platform: 'node',
   target: 'node22',

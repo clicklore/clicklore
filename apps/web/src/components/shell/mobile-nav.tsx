@@ -1,6 +1,6 @@
 'use client';
 
-import type { ProjectWithStatus, User } from '@clicklore/protocol/api';
+import type { ProjectWithStatus, User, Workspace } from '@clicklore/protocol/api';
 import { Menu } from 'lucide-react';
 import { useState } from 'react';
 import { Logo } from '@/components/brand/logo';
@@ -13,10 +13,12 @@ import { UserMenu } from './user-menu';
 export function MobileNav({
   user,
   projects,
+  workspaces,
   projectId,
 }: {
   user: User;
   projects: ProjectWithStatus[];
+  workspaces: Workspace[];
   projectId: number;
 }) {
   const [open, setOpen] = useState(false);
@@ -32,7 +34,7 @@ export function MobileNav({
           <SheetTitle className="sr-only">Navigation</SheetTitle>
           <div className="flex h-full flex-col gap-4">
             <Logo className="px-1 pt-1" />
-            <ProjectSwitcher projects={projects} currentId={projectId} />
+            <ProjectSwitcher projects={projects} workspaces={workspaces} currentId={projectId} />
             <SidebarNav projectId={projectId} onNavigate={() => setOpen(false)} />
             <div className="mt-auto">
               <UserMenu user={user} />

@@ -12,7 +12,8 @@
     "test:int": "vitest run int.test",
     "db:generate": "drizzle-kit generate",
     "migrate": "tsx src/migrate.ts",
-    "seed": "tsx src/seed.ts"
+    "seed": "tsx src/seed.ts",
+    "cli": "tsx src/cli.ts"
   },
   "dependencies": {
     "@clickhouse/client": "1.24.1",

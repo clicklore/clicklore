@@ -25,7 +25,14 @@ function errorMessage(err: unknown, fallback: string): string {
   return err instanceof ApiRequestError ? err.message : fallback;
 }
 
-export function ProjectNameForm({ project }: { project: Project }) {
+export function ProjectNameForm({
+  project,
+  readOnly = false,
+}: {
+  project: Project;
+  /** members see the name without a form */
+  readOnly?: boolean;
+}) {
   const router = useRouter();
   const [name, setName] = useState(project.name);
   const [pending, setPending] = useState(false);
@@ -48,6 +55,8 @@ export function ProjectNameForm({ project }: { project: Project }) {
     }
   }
 
+  if (readOnly) return <p className="text-[13px]">{project.name}</p>;
+
   return (
     <form onSubmit={save} className="flex max-w-md gap-2">
       <Input
@@ -63,7 +72,14 @@ export function ProjectNameForm({ project }: { project: Project }) {
   );
 }
 
-export function IngestKey({ project }: { project: Project }) {
+export function IngestKey({
+  project,
+  readOnly = false,
+}: {
+  project: Project;
+  /** members can copy the key but not rotate it */
+  readOnly?: boolean;
+}) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
 
@@ -86,42 +102,51 @@ export function IngestKey({ project }: { project: Project }) {
         <span className="truncate">{project.key}</span>
         <CopyButton value={project.key} label="Copy key" className="ml-auto" />
       </div>
-      <Dialog>
-        <DialogTrigger asChild>
-          <Button size="sm" variant="outline" disabled={pending}>
-            <RefreshCw />
-            Rotate
-          </Button>
-        </DialogTrigger>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Rotate ingest key?</DialogTitle>
-            <DialogDescription>
-              The current key stops working immediately. Apps using it will stop sending events
-              until you deploy the new key.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button variant="outline" size="sm">
-                Cancel
-              </Button>
-            </DialogClose>
-            <DialogClose asChild>
-              <Button variant="destructive" size="sm" onClick={rotate}>
-                Rotate key
-              </Button>
-            </DialogClose>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {!readOnly && (
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button size="sm" variant="outline" disabled={pending}>
+              <RefreshCw />
+              Rotate
+            </Button>
+          </DialogTrigger>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>Rotate ingest key?</DialogTitle>
+              <DialogDescription>
+                The current key stops working immediately. Apps using it will stop sending events
+                until you deploy the new key.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <DialogClose asChild>
+                <Button variant="outline" size="sm">
+                  Cancel
+                </Button>
+              </DialogClose>
+              <DialogClose asChild>
+                <Button variant="destructive" size="sm" onClick={rotate}>
+                  Rotate key
+                </Button>
+              </DialogClose>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }
 
 const ORIGIN = /^https?:\/\/[^/\s]+$/;
 
-export function OriginsEditor({ project }: { project: Project }) {
+export function OriginsEditor({
+  project,
+  readOnly = false,
+}: {
+  project: Project;
+  /** members see the list without editing it */
+  readOnly?: boolean;
+}) {
   const router = useRouter();
   const [origins, setOrigins] = useState(project.allowedOrigins);
   const [draft, setDraft] = useState('');
@@ -160,8 +185,9 @@ export function OriginsEditor({ project }: { project: Project }) {
       {origins.length === 0 ? (
         <p className="flex items-start gap-2 rounded-md bg-ember-soft px-3 py-2 text-xs text-ember-strong dark:text-ember">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-          Events are accepted from any origin. That&apos;s fine for local development, but add your
-          production origins before going live.
+          {readOnly
+            ? 'Events are accepted from any origin.'
+            : "Events are accepted from any origin. That's fine for local development, but add your production origins before going live."}
         </p>
       ) : (
         <ul className="divide-y rounded-md border">
@@ -171,32 +197,36 @@ export function OriginsEditor({ project }: { project: Project }) {
               className="flex h-9 items-center justify-between pr-1 pl-3 font-mono text-xs"
             >
               {o}
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={`Remove ${o}`}
-                onClick={() => setOrigins(origins.filter((x) => x !== o))}
-              >
-                <X />
-              </Button>
+              {!readOnly && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Remove ${o}`}
+                  onClick={() => setOrigins(origins.filter((x) => x !== o))}
+                >
+                  <X />
+                </Button>
+              )}
             </li>
           ))}
         </ul>
       )}
-      <form onSubmit={add} className="flex gap-2">
-        <Input
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder="https://app.example.com"
-          aria-label="Origin to allow"
-          className="h-8 font-mono text-xs"
-        />
-        <Button type="submit" size="sm" variant="outline">
-          <Plus />
-          Add
-        </Button>
-      </form>
-      {dirty && (
+      {!readOnly && (
+        <form onSubmit={add} className="flex gap-2">
+          <Input
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="https://app.example.com"
+            aria-label="Origin to allow"
+            className="h-8 font-mono text-xs"
+          />
+          <Button type="submit" size="sm" variant="outline">
+            <Plus />
+            Add
+          </Button>
+        </form>
+      )}
+      {dirty && !readOnly && (
         <div className="flex gap-2">
           <Button size="sm" onClick={save} disabled={pending}>
             Save changes

@@ -1,5 +1,10 @@
 import 'server-only';
-import type { MeResponse, ProjectsResponse, ProjectWithStatus } from '@clicklore/protocol/api';
+import type {
+  MeResponse,
+  ProjectsResponse,
+  ProjectWithStatus,
+  Workspace,
+} from '@clicklore/protocol/api';
 import { notFound } from 'next/navigation';
 import { cache } from 'react';
 import { apiFetch } from './api';
@@ -16,6 +21,8 @@ export const getProjects = cache(async () => {
 export interface ProjectContext {
   projectId: number;
   project: ProjectWithStatus;
+  /** the project's workspace, with the caller's role in it */
+  workspace: Workspace;
   /** "/p/<id>", the root of the project's pages */
   base: string;
 }
@@ -23,9 +30,15 @@ export interface ProjectContext {
 const projectContext = cache(async (raw: string): Promise<ProjectContext> => {
   const projectId = Number(raw);
   if (!Number.isSafeInteger(projectId) || projectId <= 0) notFound();
-  const project = (await getProjects()).find((p) => p.id === projectId);
+  const [projects, me] = await Promise.all([getProjects(), getMe()]);
+  const project = projects.find((p) => p.id === projectId);
   if (!project) notFound();
-  return { projectId, project, base: `/p/${projectId}` };
+  const workspace = me.workspaces.find((w) => w.id === project.workspaceId) ?? {
+    id: project.workspaceId,
+    name: 'Workspace',
+    role: project.role,
+  };
+  return { projectId, project, workspace, base: `/p/${projectId}` };
 });
 
 /**

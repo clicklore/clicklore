@@ -8,7 +8,15 @@ import { liveRoutes } from './routes';
 import type { LiveSource } from './source';
 
 const access: RequestProjectAccess = {
-  project: { id: 1, workspaceId: 'w', name: 'P', key: 'k', allowedOrigins: [], createdAt: '' },
+  project: {
+    id: 1,
+    workspaceId: 'w',
+    role: 'member',
+    name: 'P',
+    key: 'k',
+    allowedOrigins: [],
+    createdAt: '',
+  },
   role: 'member',
   user: { id: 'u1', email: 'u1@example.com', name: 'U' },
 };

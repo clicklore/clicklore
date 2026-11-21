@@ -1,24 +1,33 @@
-import type { MeResponse } from '@clicklore/protocol/api';
+import type { MeResponse, SignupState } from '@clicklore/protocol/api';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { tooManyRequests, unauthorized } from '../http/errors';
-import { asBody, requiredEmail, requiredSecret, requiredString } from '../http/validate';
+import { asBody } from '../http/validate';
+import type { TokenBuckets } from '../lib/token-bucket';
+import { chargeInviteAttempt, newInviteThrottle } from '../workspaces/invite-throttle';
+import { parseInviteToken } from '../workspaces/invites';
+import {
+  currentPasswordInput,
+  emailInput,
+  nameInput,
+  newPasswordInput,
+  normalizeEmail,
+} from './accounts';
 import type { Authenticator } from './authenticator';
 import { LoginThrottle } from './login-throttle';
-import { type AuthService, normalizeEmail } from './service';
-import type { SignupState } from './signup';
+import type { AuthService } from './service';
 
 export interface AuthDeps {
   auth: AuthService;
   authenticator: Authenticator;
   throttle?: LoginThrottle;
+  /** shared with the invite routes: signing up through an invite is an invite attempt too */
+  inviteThrottle?: TokenBuckets;
 }
-
-const PASSWORD_MIN = 8;
-const PASSWORD_MAX = 200;
 
 export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
   const { auth, authenticator } = deps;
   const throttle = deps.throttle ?? new LoginThrottle();
+  const inviteThrottle = deps.inviteThrottle ?? newInviteThrottle();
 
   const charge = (request: FastifyRequest, email: string) => {
     if (!throttle.attempt(normalizeEmail(email), request.ip)) {
@@ -34,11 +43,13 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
 
   app.post('/api/auth/signup', async (request, reply) => {
     const body = asBody(request.body);
-    const name = requiredString(body, 'name', 1, 100);
-    const email = requiredEmail(body, 'email');
-    const password = requiredSecret(body, 'password', PASSWORD_MIN, PASSWORD_MAX);
+    const name = nameInput(body);
+    const email = emailInput(body);
+    const password = newPasswordInput(body);
+    const invite = body.invite === undefined ? undefined : parseInviteToken(body.invite);
     charge(request, email);
-    const user = await auth.signup({ name, email, password });
+    if (invite !== undefined) chargeInviteAttempt(inviteThrottle, request);
+    const user = await auth.signup({ name, email, password, invite });
     authenticator.setSessionCookie(reply, await auth.createSession(user.id));
     const me: MeResponse = await auth.me(user);
     return reply.status(201).send(me);
@@ -46,8 +57,8 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
 
   app.post('/api/auth/login', async (request, reply) => {
     const body = asBody(request.body);
-    const email = requiredEmail(body, 'email');
-    const password = requiredSecret(body, 'password', 1, PASSWORD_MAX);
+    const email = emailInput(body);
+    const password = currentPasswordInput(body);
     charge(request, email);
     const user = await auth.verifyCredentials(email, password);
     if (!user) throw unauthorized('Invalid email or password');
@@ -61,6 +72,19 @@ export async function authRoutes(app: FastifyInstance, deps: AuthDeps): Promise<
     const token = authenticator.sessionToken(request);
     if (token) await auth.deleteSession(token);
     authenticator.clearSessionCookie(reply);
+    return reply.status(204).send();
+  });
+
+  // Change your own password: the current one is required (and throttled like a login), every
+  // other session of the account is signed out.
+  app.post('/api/auth/password', async (request, reply) => {
+    const user = await authenticator.requireUser(request, reply);
+    const body = asBody(request.body);
+    const current = currentPasswordInput(body, 'currentPassword');
+    const next = newPasswordInput(body, 'newPassword');
+    charge(request, user.email);
+    await auth.changePassword(user.id, current, next, authenticator.sessionToken(request));
+    throttle.succeeded(normalizeEmail(user.email), request.ip);
     return reply.status(204).send();
   });
 
