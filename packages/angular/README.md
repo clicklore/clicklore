@@ -9,39 +9,34 @@ Requires Angular 19 or newer (`provideClicklore()` uses `provideAppInitializer`)
 `@angular/router`.
 
 ```sh
-pnpm add @clicklore/angular
+npm install @clicklore/browser @clicklore/angular
 ```
 
-`@clicklore/browser` is a peer dependency; npm 7+ and pnpm install it automatically.
+`@clicklore/browser` is a peer dependency. Use the same version for both Clicklore packages.
 
 Register the provider when bootstrapping your application:
 
 ```ts
-import { inject } from '@angular/core';
 import { provideClicklore } from '@clicklore/angular';
 import { bootstrapApplication } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { App } from './app';
-import { AuthService } from './auth.service';
 import { routes } from './routes';
-
-const key = 'cl_…';
-const host = 'https://ingest.example.com';
 
 bootstrapApplication(App, {
   providers: [
     provideRouter(routes),
-    provideClicklore({ projectKey: key, host, user: () => inject(AuthService).user }),
+    provideClicklore({ projectKey: 'cl_…', host: 'https://ingest.example.com' }),
   ],
 });
 ```
 
-The browser SDK calls the project key `projectKey`. Route tracking defaults to `true`; pass
+Use your public project key and the base URL of your Clicklore deployment. Pass
 `trackRoutes: false` to leave routes to the SDK's heuristics. If no Router is provided, the SDK still
 initializes. Initialization is a no-op on the server, and router subscriptions and the user effect
 are removed when the application is destroyed.
 
-`user` is a function called once in an injection context that returns a signal of
+`user` is optional. Pass a function such as `() => inject(AuthService).user` that returns a signal of
 `{ id, traits? } | null`. Clicklore keeps the SDK in sync: a user is identified (again when traits
 change), `null` after a user calls `reset()` (logout), and switching straight to another user resets
 first so the two don't share an anonymous id or session. You can also call `identify()` and
@@ -68,8 +63,14 @@ Component/source annotation is not available for Angular templates yet. Element 
 to role, accessible label, and stable selector plus the component host tag. Use `data-track` for
 explicit element names.
 
-## Publishing
+## Capture, privacy and hosting
 
-In this workspace `exports` point at `src/*.ts` and dependencies use the `workspace:` protocol.
-The published exports live in `publishConfig`, which only pnpm applies, so publish with
-`pnpm publish -r` from the repository root (`prepack` builds `dist`), never `npm publish`.
+The SDK captures page and session activity, interactions and impressions, form use, errors and
+failed actions, slow interactions, and copy signals. Field values are opt-in. Use `data-cl-mask`
+to suppress element labels and field values, and `data-cl-ignore` to skip element interactions.
+
+Add `requireConsent: true` to the provider options to wait for consent and call `optIn()` or
+`optOut()` from your consent UI. Pass `sanitizeUrl` to redact app-specific segments from recorded
+page paths. Point `host` at your self-hosted base URL and allow its origin in CSP `connect-src`.
+The bundled SDK uses your app's normal `script-src` policy. See the
+[browser SDK configuration and privacy controls](https://github.com/Lisovate/clicklore/tree/main/packages/browser#configuration).

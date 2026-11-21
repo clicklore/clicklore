@@ -10,6 +10,16 @@
     "directory": "packages/react"
   },
   "homepage": "https://github.com/Lisovate/clicklore/tree/main/packages/react#readme",
+  "bugs": {
+    "url": "https://github.com/Lisovate/clicklore/issues"
+  },
+  "keywords": [
+    "analytics",
+    "react",
+    "nextjs",
+    "react-router",
+    "product-analytics"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./next": "./src/next.tsx",
@@ -17,6 +27,7 @@
     "./route": "./src/route.ts"
   },
   "publishConfig": {
+    "access": "public",
     "exports": {
       ".": {
         "types": "./dist/index.d.ts",
@@ -50,8 +61,8 @@
     "test": "vitest run"
   },
   "peerDependencies": {
-    "@clicklore/browser": "^0.1.0",
-    "next": ">=14",
+    "@clicklore/browser": "workspace:^",
+    "next": ">=16",
     "react": ">=18",
     "react-router": ">=6.4"
   },

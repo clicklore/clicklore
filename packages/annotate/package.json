@@ -3,12 +3,24 @@
   "version": "0.1.0",
   "description": "Build-time annotation of JSX/Vue elements with component and source location for Clicklore.",
   "type": "module",
+  "sideEffects": false,
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Lisovate/clicklore.git",
     "directory": "packages/annotate"
   },
   "homepage": "https://github.com/Lisovate/clicklore/tree/main/packages/annotate#readme",
+  "bugs": {
+    "url": "https://github.com/Lisovate/clicklore/issues"
+  },
+  "keywords": [
+    "analytics",
+    "jsx",
+    "vite",
+    "webpack",
+    "turbopack",
+    "vue"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -70,5 +82,11 @@
     "@vue/compiler-sfc": "3.5.43",
     "tsdown": "0.23.0",
     "vitest": "5.0.3"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

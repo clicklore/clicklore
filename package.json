@@ -18,10 +18,14 @@
     "infra:up": "node scripts/infra.mjs up",
     "infra:down": "node scripts/infra.mjs down",
     "infra:status": "node scripts/infra.mjs status",
-    "infra:reset": "node scripts/infra.mjs reset"
+    "infra:reset": "node scripts/infra.mjs reset",
+    "changeset": "changeset",
+    "release:version": "changeset version && pnpm install --lockfile-only",
+    "release:publish": "changeset publish"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
+    "@changesets/cli": "2.31.0",
     "@types/node": "^24.10.0",
     "turbo": "2.11.7",
     "typescript": "6.0.3"

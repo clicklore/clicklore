@@ -10,10 +10,21 @@
     "directory": "packages/vue"
   },
   "homepage": "https://github.com/Lisovate/clicklore/tree/main/packages/vue#readme",
+  "bugs": {
+    "url": "https://github.com/Lisovate/clicklore/issues"
+  },
+  "keywords": [
+    "analytics",
+    "vue",
+    "nuxt",
+    "vue-router",
+    "product-analytics"
+  ],
   "exports": {
     ".": "./src/index.ts"
   },
   "publishConfig": {
+    "access": "public",
     "exports": {
       ".": {
         "types": "./dist/index.d.ts",
@@ -32,7 +43,7 @@
     "test": "vitest run"
   },
   "peerDependencies": {
-    "@clicklore/browser": "^0.1.0",
+    "@clicklore/browser": "workspace:^",
     "vue": ">=3.3",
     "vue-router": ">=4"
   },

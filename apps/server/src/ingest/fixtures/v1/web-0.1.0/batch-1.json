@@ -1,0 +1,31 @@
+{
+  "v": 1,
+  "i": "7esbbd04o69up",
+  "sdk": "web/0.1.0",
+  "at": 1791633600026,
+  "a": "81804cea-8be6-40fa-81c1-79eacdfea087",
+  "s": "01a125af-2e11-73ea-93da-449d3b4689c8",
+  "e": [
+    {
+      "t": "ss",
+      "sw": 1200,
+      "sh": 800,
+      "lang": "en-US",
+      "tz": "UTC",
+      "utm": {
+        "source": "docs",
+        "medium": "example"
+      },
+      "r": "docs.example.test/getting-started",
+      "ts": 1791633600017,
+      "p": "/projects/:id"
+    },
+    {
+      "t": "pv",
+      "pa": "/projects/:id",
+      "ti": "Project settings",
+      "ts": 1791633600017,
+      "p": "/projects/:id"
+    }
+  ]
+}

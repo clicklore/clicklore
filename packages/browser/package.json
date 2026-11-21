@@ -6,6 +6,21 @@
   "sideEffects": [
     "./dist/clicklore.js"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lisovate/clicklore.git",
+    "directory": "packages/browser"
+  },
+  "homepage": "https://github.com/Lisovate/clicklore/tree/main/packages/browser#readme",
+  "bugs": {
+    "url": "https://github.com/Lisovate/clicklore/issues"
+  },
+  "keywords": [
+    "analytics",
+    "browser",
+    "click-tracking",
+    "product-analytics"
+  ],
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -13,6 +28,7 @@
     ".": "./src/index.ts"
   },
   "publishConfig": {
+    "access": "public",
     "exports": {
       ".": {
         "types": "./dist/index.d.ts",
