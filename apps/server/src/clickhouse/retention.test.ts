@@ -31,7 +31,7 @@ describe('ttlDays', () => {
 });
 
 describe('retention config', () => {
-  const base = { NODE_ENV: 'production' };
+  const base = { NODE_ENV: 'test' };
 
   it('keeps raw data 13 months and rollups forever by default', () => {
     expect(loadConfig(base).retention).toEqual({ rawDays: 395, rollupDays: 0 });
