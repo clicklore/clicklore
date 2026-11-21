@@ -12,6 +12,24 @@ export const DEMO_PROJECTS = [
   { name: 'BugBash (local)', key: 'cl_dev_bugbash' },
 ] as const;
 
+export const ALLOW_PRODUCTION_FLAG = '--allow-production';
+
+/**
+ * The demo login and the `cl_dev_*` keys are published in the README, so seeding a production
+ * database hands it to anyone. Returns why the seed must not run, or null when it may.
+ */
+export function seedRefusal(
+  env: Record<string, string | undefined>,
+  args: ReadonlySet<string>,
+): string | null {
+  if (env.NODE_ENV !== 'production' || args.has(ALLOW_PRODUCTION_FLAG)) return null;
+  return (
+    `Refusing to seed with NODE_ENV=production: the seed creates ${DEMO_EMAIL} with a publicly ` +
+    `documented password and fixed ingest keys. Re-run with ${ALLOW_PRODUCTION_FLAG} only for a ` +
+    'throwaway demo instance.'
+  );
+}
+
 export interface DemoAccount {
   userId: string;
   workspaceId: string;

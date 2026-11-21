@@ -1,5 +1,5 @@
 import { buildApp, closeServices, createServices } from './app';
-import { loadConfig, loadDotEnv } from './config';
+import { ConfigError, loadConfig, loadDotEnv } from './config';
 import { runMigrations } from './migrations';
 
 async function main(): Promise<void> {
@@ -8,6 +8,7 @@ async function main(): Promise<void> {
   const services = createServices(config);
   await runMigrations(services.pg, services.ch);
   const app = await buildApp(config, services, { backgroundJobs: true });
+  for (const warning of config.warnings) app.log.warn(warning);
 
   let closing = false;
   const shutdown = async (signal: string) => {
@@ -27,6 +28,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(error);
+  // a configuration problem is for the operator: the message says what to set, a stack adds noise
+  console.error(error instanceof ConfigError ? `${error.name}: ${error.message}` : error);
   process.exit(1);
 });

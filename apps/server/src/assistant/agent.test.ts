@@ -5,7 +5,8 @@ import type { ChatRequest, ChatResult, StreamEvent, ToolCall } from '../ai/model
 import type { AiService } from '../ai/service';
 import type { ToolContext } from '../ai/tools';
 import type { ClickHouseClient } from '../clickhouse/client';
-import { MAX_TOOL_ROUNDS, RoundText, runAgent } from './agent';
+import { HttpError } from '../http/errors';
+import { BUDGET_STOP, MAX_TOOL_ROUNDS, RoundText, runAgent } from './agent';
 
 interface ScriptedRound {
   text?: string[];
@@ -172,7 +173,7 @@ describe('runAgent', () => {
     expect(replies.at(-1)?.content).toMatch(/limit reached/);
   });
 
-  it('stops calling tools once the budget runs out mid-question', async () => {
+  it('makes no further model call once the budget runs out mid-question', async () => {
     const budget = { ok: true };
     const { ai, requests } = scriptedAi(
       [{ calls: [call('list_routes', {})] }, { text: ['Partial answer.'] }],
@@ -188,9 +189,59 @@ describe('runAgent', () => {
       onStep: () => undefined,
       onDelta: () => undefined,
     });
-    expect(requests[0]?.tools).toBeDefined();
-    expect(requests[1]?.tools).toBeUndefined();
-    expect(result.content).toBe('Partial answer.');
+    expect(requests).toHaveLength(1);
+    expect(result.steps).toHaveLength(1);
+    expect(result.content).toBe(BUDGET_STOP);
+  });
+
+  it('stops the same way when a later round is refused its budget reservation', async () => {
+    const { ai, requests } = scriptedAi([
+      { calls: [call('list_routes', {})] },
+      { text: ['never sent'] },
+    ]);
+    const stream = ai.stream.bind(ai);
+    let calls = 0;
+    ai.stream = (meta, request) => {
+      calls++;
+      if (calls > 1) {
+        // the reservation is taken when the stream is first read, before any event
+        return (async function* () {
+          yield* [];
+          throw new HttpError(429, 'ai_budget_exceeded', 'used up');
+        })();
+      }
+      return stream(meta, request);
+    };
+    const result = await runAgent({
+      ai,
+      tools: fakeTools([]),
+      messages: [{ role: 'user', content: 'Which pages?' }],
+      affinity: 't',
+      signal: new AbortController().signal,
+      onStep: () => undefined,
+      onDelta: () => undefined,
+    });
+    expect(requests).toHaveLength(1);
+    expect(result.content).toBe(BUDGET_STOP);
+  });
+
+  it('reports a refused first round as an error', async () => {
+    const { ai } = scriptedAi([]);
+    ai.stream = async function* () {
+      yield* [];
+      throw new HttpError(429, 'ai_budget_exceeded', 'used up');
+    };
+    await expect(
+      runAgent({
+        ai,
+        tools: fakeTools([]),
+        messages: [{ role: 'user', content: 'Which pages?' }],
+        affinity: 't',
+        signal: new AbortController().signal,
+        onStep: () => undefined,
+        onDelta: () => undefined,
+      }),
+    ).rejects.toMatchObject({ code: 'ai_budget_exceeded' });
   });
 
   it('answers with a fallback when the model returns nothing', async () => {

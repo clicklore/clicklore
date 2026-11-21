@@ -2,6 +2,7 @@ import type { AssistantMessage, AssistantToolStep } from '@clicklore/protocol/ap
 import type { ChatMessage, ToolCall } from '../ai/model';
 import type { AiService } from '../ai/service';
 import { runTool, TOOL_DEFINITIONS, type ToolContext, type ToolRun } from '../ai/tools';
+import { isBudgetExceeded } from '../ai/usage';
 import { VoiceFilter } from '../ai/voice';
 
 /**
@@ -15,6 +16,8 @@ const MAX_TOOL_CALLS = 12;
 const MAX_ANSWER_TOKENS = 1500;
 const EMPTY_ANSWER =
   "I couldn't put an answer together for that. Try rephrasing or narrowing the question.";
+export const BUDGET_STOP =
+  '_The daily AI budget ran out before I could finish this answer. It resets at midnight UTC._';
 
 export interface AgentInput {
   ai: AiService;
@@ -62,12 +65,13 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
   };
 
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-    // The budget is checked before the question; a question that crosses it mid-way gets one
-    // last round to answer with what it has.
-    const allowTools =
-      round < MAX_TOOL_ROUNDS &&
-      toolCalls < MAX_TOOL_CALLS &&
-      (round === 0 || (await input.ai.withinBudget(input.tools.projectId)));
+    // The route checks the budget before the question; a question that uses it up mid-way stops
+    // there instead of spending another round (every round also reserves its own budget).
+    if (round > 0 && !(await input.ai.withinBudget(input.tools.projectId))) {
+      emit(answer ? `\n\n${BUDGET_STOP}` : BUDGET_STOP);
+      break;
+    }
+    const allowTools = round < MAX_TOOL_ROUNDS && toolCalls < MAX_TOOL_CALLS;
     const roundStart = answer.length;
     let roundStarted = false;
     const voice = new VoiceFilter();
@@ -85,37 +89,48 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     let skipped: ToolCall[] = [];
     let finishReason: string | null = null;
 
-    for await (const event of input.ai.stream(
-      { projectId: input.tools.projectId, purpose: 'assistant' },
-      {
-        messages,
-        ...(allowTools && { tools: TOOL_DEFINITIONS }),
-        maxTokens: MAX_ANSWER_TOKENS,
-        temperature: 0.2,
-        affinity: input.affinity,
-        signal: input.signal,
-      },
-    )) {
-      if (event.type === 'delta') {
-        text.push(event.text);
-        continue;
+    let received = false;
+    try {
+      for await (const event of input.ai.stream(
+        { projectId: input.tools.projectId, purpose: 'assistant' },
+        {
+          messages,
+          ...(allowTools && { tools: TOOL_DEFINITIONS }),
+          maxTokens: MAX_ANSWER_TOKENS,
+          temperature: 0.2,
+          affinity: input.affinity,
+          signal: input.signal,
+        },
+      )) {
+        received = true;
+        if (event.type === 'delta') {
+          text.push(event.text);
+          continue;
+        }
+        usage.inputTokens += event.result.usage.inputTokens;
+        usage.outputTokens += event.result.usage.outputTokens;
+        usage.costUsd += event.costUsd ?? 0;
+        roundCalls = allowTools ? event.result.toolCalls.filter((c) => c.function.name) : [];
+        finishReason = event.result.finishReason;
+        // Every call the model asked for needs a reply, so calls past the cap are answered with a
+        // note instead of being run.
+        skipped = roundCalls.slice(MAX_TOOL_CALLS - toolCalls);
+        roundCalls = roundCalls.slice(0, MAX_TOOL_CALLS - toolCalls);
+        if (roundCalls.length > 0) {
+          messages.push({
+            role: 'assistant',
+            content: event.result.content || null,
+            tool_calls: [...roundCalls, ...skipped],
+          });
+        }
       }
-      usage.inputTokens += event.result.usage.inputTokens;
-      usage.outputTokens += event.result.usage.outputTokens;
-      usage.costUsd += event.costUsd ?? 0;
-      roundCalls = allowTools ? event.result.toolCalls.filter((c) => c.function.name) : [];
-      finishReason = event.result.finishReason;
-      // Every call the model asked for needs a reply, so calls past the cap are answered with a
-      // note instead of being run.
-      skipped = roundCalls.slice(MAX_TOOL_CALLS - toolCalls);
-      roundCalls = roundCalls.slice(0, MAX_TOOL_CALLS - toolCalls);
-      if (roundCalls.length > 0) {
-        messages.push({
-          role: 'assistant',
-          content: event.result.content || null,
-          tool_calls: [...roundCalls, ...skipped],
-        });
-      }
+    } catch (error) {
+      // The round's budget reservation comes before any event. When another call took the last
+      // of the budget since the check above, stop the same way; a refused first round is the
+      // route's error to report.
+      if (round === 0 || received || !isBudgetExceeded(error)) throw error;
+      emit(answer ? `\n\n${BUDGET_STOP}` : BUDGET_STOP);
+      break;
     }
     // Text from a round that ends in tool calls ("I'll check error counts by page.") is narration,
     // not answer: drop what is still held back and retract what already streamed from the stored

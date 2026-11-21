@@ -1,9 +1,11 @@
 import type { MeResponse, User, Workspace } from '@clicklore/protocol/api';
-import { and, eq, gt, lte } from 'drizzle-orm';
+import { and, eq, gt, lte, sql } from 'drizzle-orm';
+import type { SignupMode } from '../config';
 import type { Db } from '../db/client';
 import { authSessions, memberships, projects, users, workspaces } from '../db/schema';
 import { conflict } from '../http/errors';
 import { dummyPasswordHash, hashPassword, verifyPassword } from './password';
+import { SIGNUP_LOCK, type SignupState, signupClosed, signupOpen } from './signup';
 import {
   hashToken,
   newProjectKey,
@@ -19,16 +21,30 @@ export interface Session {
 
 const PURGE_INTERVAL_MS = 60 * 60 * 1000;
 
+/** `db` or the transaction handed to `db.transaction(...)`. */
+type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
+
 export class AuthService {
   private lastPurge = 0;
 
   constructor(
     private readonly db: Db,
     private readonly onError: (error: unknown) => void = () => {},
+    readonly signupMode: SignupMode = 'open',
   ) {}
 
-  /** Creates the user with a personal workspace and a first project. */
+  async signupState(): Promise<SignupState> {
+    const bootstrap = !(await hasUsers(this.db));
+    return { mode: this.signupMode, open: signupOpen(this.signupMode, !bootstrap), bootstrap };
+  }
+
+  /**
+   * Self-service signup: creates the user with a personal workspace and a first project, when
+   * `SIGNUP_MODE` allows it (403 `signup_closed` otherwise).
+   */
   async signup(input: { name: string; email: string; password: string }): Promise<User> {
+    // Cheap early refusal, before spending a password hash; `createAccount` decides for real.
+    if (!(await this.signupState()).open) throw signupClosed(this.signupMode);
     const email = normalizeEmail(input.email);
     const passwordHash = await hashPassword(input.password);
     const taken = () => conflict('An account with this email already exists', 'email_taken');
@@ -48,6 +64,7 @@ export class AuthService {
     taken: () => Error,
   ): Promise<User> {
     return this.db.transaction(async (tx) => {
+      await this.assertSignupAllowed(tx);
       const existing = await tx.select({ id: users.id }).from(users).where(eq(users.email, email));
       if (existing.length > 0) throw taken();
       const [user] = await tx
@@ -66,6 +83,20 @@ export class AuthService {
         .values({ workspaceId: workspace!.id, name: 'My app', key: newProjectKey() });
       return user!;
     });
+  }
+
+  /**
+   * The authoritative signup check, inside the account's transaction. In `first-user` mode an
+   * advisory lock serialises signups, so of two racing on an empty instance the second sees the
+   * first's committed user and is refused. (A future invite path skips this check: an invite is
+   * its own permission.)
+   */
+  private async assertSignupAllowed(tx: Tx): Promise<void> {
+    if (this.signupMode === 'open') return;
+    if (this.signupMode === 'first-user') {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${SIGNUP_LOCK})`);
+    }
+    if (!signupOpen(this.signupMode, await hasUsers(tx))) throw signupClosed(this.signupMode);
   }
 
   /** Returns the user for valid credentials, otherwise null (constant-ish time for unknown emails). */
@@ -157,6 +188,11 @@ export class AuthService {
     const list: Workspace[] = rows.map((r) => ({ id: r.id, name: r.name, role: r.role }));
     return { user, workspaces: list };
   }
+}
+
+async function hasUsers(db: Db | Tx): Promise<boolean> {
+  const rows = await db.select({ id: users.id }).from(users).limit(1);
+  return rows.length > 0;
 }
 
 function isUniqueViolation(error: unknown): boolean {

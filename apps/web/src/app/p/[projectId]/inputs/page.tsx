@@ -10,7 +10,7 @@ import { RouteChips } from '@/components/route-chips';
 import { RangePicker } from '@/components/shell/range-picker';
 import { Ago } from '@/components/time';
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { apiFetchOptional, PUBLIC_API_URL } from '@/lib/api';
+import { apiFetchOptional, publicApiUrl } from '@/lib/api';
 import { formatCompact } from '@/lib/format';
 import type { ProjectPageProps } from '@/lib/params';
 import { getProjectContext } from '@/lib/project';
@@ -46,7 +46,7 @@ export default async function InputsPage({ params, searchParams }: ProjectPagePr
           description="The Clicklore API didn't answer. Make sure it's running and up to date."
         />
       ) : data.rows.length === 0 ? (
-        <CaptureHelp projectKey={project.key} host={PUBLIC_API_URL} />
+        <CaptureHelp projectKey={project.key} host={await publicApiUrl()} />
       ) : (
         <DataTableCard>
           <TableHeader>

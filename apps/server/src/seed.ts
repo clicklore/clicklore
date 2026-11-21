@@ -2,13 +2,15 @@
 //   (no flags)  demo user demo@clicklore.dev / clicklore-demo + projects with fixed local keys
 //   --events    ~30 days of synthetic traffic for the Playground project
 //   --force     wipe the Playground project's analytics data before generating events
+//   --allow-production  run even with NODE_ENV=production (creates a publicly known login!)
+// Development only: not part of the build or the release image.
 import { createClickHouse, select } from './clickhouse/client';
 import { Writer } from './clickhouse/writer';
 import { loadConfig, loadDotEnv } from './config';
 import { createPostgres } from './db/client';
 import { IngestService } from './ingest/service';
 import { runMigrations } from './migrations';
-import { DEMO_EMAIL, DEMO_PASSWORD, ensureDemoAccount } from './seed/account';
+import { DEMO_EMAIL, DEMO_PASSWORD, ensureDemoAccount, seedRefusal } from './seed/account';
 import { generateTraffic } from './seed/demo-traffic';
 
 const ANALYTICS_TABLES = [
@@ -26,6 +28,11 @@ const CONCURRENCY = 250;
 
 loadDotEnv();
 const args = new Set(process.argv.slice(2));
+const refusal = seedRefusal(process.env, args);
+if (refusal) {
+  console.error(refusal);
+  process.exit(1);
+}
 const config = loadConfig();
 const pg = createPostgres(config.databaseUrl, { max: 2 });
 const ch = createClickHouse(config.clickhouse);

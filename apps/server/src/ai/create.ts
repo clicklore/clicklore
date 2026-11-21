@@ -14,5 +14,10 @@ export function createAiService(config: AiConfig, db: Db, fetchImpl?: typeof fet
         fetchImpl,
       })
     : null;
-  return new AiService(client, new AiUsage(db, config.dailyTokenLimit));
+  const limits = {
+    project: config.dailyTokenLimit,
+    workspace: config.workspaceDailyTokenLimit,
+    instance: config.instanceDailyTokenLimit,
+  };
+  return new AiService(client, new AiUsage(db, limits));
 }

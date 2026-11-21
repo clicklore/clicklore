@@ -105,7 +105,11 @@ const projectRef = () =>
     .notNull()
     .references(() => projects.id, { onDelete: 'cascade' });
 
-/** One row per model call: usage accounting and the per-project daily budget. */
+/**
+ * One row per model call: usage accounting and the daily budgets (project, workspace, instance).
+ * A row is written as a reservation (`pending`, estimated tokens) before the call and settled to
+ * the real usage afterwards; see `ai/usage.ts`.
+ */
 export const aiCalls = pgTable(
   'ai_calls',
   {
@@ -120,9 +124,15 @@ export const aiCalls = pgTable(
     costUsd: doublePrecision('cost_usd').notNull(),
     ms: integer('ms').notNull(),
     ok: boolean('ok').notNull(),
+    /** reserved before the call, not settled yet (tokens are the estimate) */
+    pending: boolean('pending').notNull().default(false),
     createdAt: createdAt(),
   },
-  (t) => [index('ai_calls_project_created_idx').on(t.projectId, t.createdAt)],
+  (t) => [
+    index('ai_calls_project_created_idx').on(t.projectId, t.createdAt),
+    // the workspace and instance budgets sum all of today's calls
+    index('ai_calls_created_idx').on(t.createdAt),
+  ],
 );
 
 export const assistantThreads = pgTable(
