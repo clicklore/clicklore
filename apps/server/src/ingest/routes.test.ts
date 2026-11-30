@@ -41,6 +41,7 @@ let app: FastifyInstance | undefined;
 async function build(
   trustProxy: FastifyServerOptions['trustProxy'],
   limiters: Partial<IngestLimiters> = {},
+  trustCfCountry?: boolean,
 ): Promise<{ app: FastifyInstance; service: FakeService }> {
   const service = new FakeService();
   const instance = Fastify({ trustProxy });
@@ -50,6 +51,7 @@ async function build(
       keys: new ProjectKeyCache(async () => ({ id: 7, allowedOrigins: [] })),
       service: service as unknown as IngestService,
       limiters,
+      trustCfCountry,
     }),
   );
   app = instance;
@@ -116,28 +118,46 @@ describe('ingest project quota', () => {
 
 describe('ingest country (cf-ipcountry)', () => {
   const spoof = { 'cf-ipcountry': 'PL', 'x-forwarded-for': '198.51.100.7' };
+  /** the hop-count form used by the Docker stack (TRUST_PROXY=1) */
+  const oneHop = (_address: string, hop: number) => hop < 1;
 
-  it('ignores the header without a trusted proxy', async () => {
-    const { app, service } = await build(false);
-    expect((await send(app, { headers: spoof })).statusCode).toBe(204);
-    expect(service.prepared[0]?.country).toBe('');
+  async function country(
+    trustProxy: FastifyServerOptions['trustProxy'],
+    trustCfCountry: boolean | undefined,
+    remoteAddress?: string,
+  ): Promise<string | undefined> {
+    const { app, service } = await build(trustProxy, {}, trustCfCountry);
+    expect((await send(app, { headers: spoof }, remoteAddress)).statusCode).toBe(204);
+    await app.close();
+    return service.prepared[0]?.country;
+  }
+
+  describe('without TRUST_CF_COUNTRY (the default)', () => {
+    it('leaves the country empty even on requests forwarded by a trusted proxy', async () => {
+      expect(await country([PROXY], undefined, PROXY)).toBe('');
+      expect(await country([PROXY], false, PROXY)).toBe('');
+      expect(await country(oneHop, false, PROXY)).toBe('');
+    });
+
+    it('leaves the country empty from an untrusted peer and without a trusted proxy', async () => {
+      expect(await country([PROXY], false)).toBe('');
+      expect(await country(false, false)).toBe('');
+    });
   });
 
-  it('ignores the header from a peer that is not a trusted proxy', async () => {
-    const { app, service } = await build([PROXY]);
-    expect((await send(app, { headers: spoof })).statusCode).toBe(204);
-    expect(service.prepared[0]?.country).toBe('');
-  });
+  describe('with TRUST_CF_COUNTRY=true', () => {
+    it('reads the header on requests forwarded by a trusted proxy', async () => {
+      expect(await country([PROXY], true, PROXY)).toBe('PL');
+      expect(await country(oneHop, true, PROXY)).toBe('PL');
+    });
 
-  it('reads the header on requests forwarded by a trusted proxy', async () => {
-    const { app, service } = await build([PROXY]);
-    expect((await send(app, { headers: spoof }, PROXY)).statusCode).toBe(204);
-    expect(service.prepared[0]?.country).toBe('PL');
+    it('ignores the header from a peer that is not a trusted proxy', async () => {
+      expect(await country([PROXY], true)).toBe('');
+    });
 
-    // the hop-count form used by the Docker stack (TRUST_PROXY=1)
-    const hops = await build((_address: string, hop: number) => hop < 1);
-    expect((await send(hops.app, { headers: spoof }, PROXY)).statusCode).toBe(204);
-    expect(hops.service.prepared[0]?.country).toBe('PL');
-    await hops.app.close();
+    it('ignores the header without a trusted proxy (TRUST_PROXY=false)', async () => {
+      expect(await country(false, true)).toBe('');
+      expect(await country(false, true, PROXY)).toBe('');
+    });
   });
 });

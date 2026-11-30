@@ -31,6 +31,8 @@ docker compose ps        # wait until every service is "healthy"
 
 Then open `https://<DOMAIN>` and create the owner account (see [First user](#first-user)).
 
+On Coolify, deploy `compose.coolify.yaml` instead: see [Coolify](#coolify).
+
 Compose refuses to start while `DOMAIN` or either password is empty. The server itself refuses
 to start in production with the development passwords (`clicklore`), placeholder values such as
 `change-me`, or a `localhost` origin, and names the variable to fix in its log
@@ -72,15 +74,24 @@ apps with the SDK ───►│       ──/stream/* (as /api/*)────�
   installs without Caddy use them). They drop client-sent forwarding headers, so through that path
   the server sees the dashboard's IP for every browser and per-IP limits are shared by all users.
   If you replace Caddy with another proxy, route those four paths to the server directly, make it
-  overwrite `X-Forwarded-For` and remove `CF-IPCountry`, and set `TRUST_PROXY` to the number of
-  proxies in front of the server (or their addresses).
+  overwrite `X-Forwarded-For`, and set `TRUST_PROXY` to the number of proxies in front of the
+  server (or their addresses). Leave `TRUST_CF_COUNTRY` off unless that proxy only accepts
+  connections from Cloudflare or removes `CF-IPCountry` from client requests.
 - Install snippets point at `https://<DOMAIN>` (the dashboard origin serves `/sdk/clicklore.js`
   and `/v1/b`). Set `CLICKLORE_PUBLIC_URL` only if browsers should reach Clicklore at another URL.
 
 ## Behind another proxy
 
+The repository ships two Compose files, and neither they nor the `Caddyfile` need editing:
+everything below is set in `.env` (or as environment variables in Coolify).
+
+- `compose.yaml`: directly on a VPS. Caddy publishes ports 80 and 443 and gets the certificate
+  for `DOMAIN`.
+- `compose.coolify.yaml`: on [Coolify](#coolify). Caddy serves plain HTTP on port 80 inside the
+  Docker network and Coolify's proxy terminates TLS.
+
 Two settings decide whose word is taken for a visitor's IP address. Both default to the right
-value for Caddy facing the internet directly, and both live in `.env`:
+value for Caddy facing the internet directly:
 
 - `CADDY_TRUSTED_PROXIES`: the proxies in front of **Caddy** whose `X-Forwarded-For` Caddy
   believes (addresses or CIDRs, space-separated). Empty trusts none.
@@ -96,28 +107,56 @@ makes every visitor appear as the proxy, so they all share one limit.
 | Setup | `CADDY_TRUSTED_PROXIES` | `TRUST_PROXY` | Also |
 |---|---|---|---|
 | Caddy on a VPS, DNS straight to it (default) | empty | `1` | Nothing. |
-| Cloudflare (proxied DNS) → Caddy | [Cloudflare's ranges](https://www.cloudflare.com/ips/) | `1` | Firewall ports 80/443 to Cloudflare's ranges; TLS mode "Full (strict)". |
-| Coolify / Traefik / nginx / a load balancer → Caddy | that proxy's address or Docker subnet | `1` | Caddy serves plain HTTP behind it (below). |
+| Cloudflare (proxied DNS) → Caddy | [Cloudflare's ranges](https://www.cloudflare.com/ips/) | `1` | Firewall ports 80/443 to Cloudflare's ranges; TLS mode "Full (strict)"; optionally `TRUST_CF_COUNTRY=true` ([Countries](#countries)). |
+| Coolify → Caddy | the subnet of the Docker network Coolify's proxy shares with the stack | `1` | Deploy `compose.coolify.yaml` ([Coolify](#coolify)). |
+| Traefik / nginx / a load balancer → Caddy | that proxy's address or Docker subnet | `1` | `CADDY_SITE_ADDRESS=:80` ([Other proxies](#other-proxies-that-terminate-tls)). |
 | Outer proxy → server directly, no Caddy | not used | hops in front of the server, or their addresses | Route `/api`, `/v1`, `/sdk` and `/stream` (as `/api`) yourself; see [Topology](#topology). |
 
-**Coolify and other proxies that terminate TLS.** Coolify puts its own Traefik in front of every
-service and owns ports 80 and 443 on the host, so Caddy can neither publish them nor obtain a
-certificate. In `Caddyfile`, change the site address `{$DOMAIN}` to `http://{$DOMAIN}`; remove
-the `ports:` of the `caddy` service and point Coolify's domain for the stack at `caddy`, port 80;
-set `CADDY_TRUSTED_PROXIES` to the subnet of the Docker network Coolify's proxy shares with the
-stack (`docker network inspect <network>`). `DOMAIN` stays the public hostname, because the
-server derives `WEB_ORIGIN=https://DOMAIN` from it and checks the `Origin` of dashboard requests
-against it. The outer proxy must pass `/stream/*` through unbuffered (server-sent events).
-`TRUST_PROXY` stays `1`. If Cloudflare is in front of Coolify as well, configure Coolify's proxy
-to trust Cloudflare's ranges for forwarded headers, or Caddy receives Cloudflare's edge address
-as the visitor.
+### Coolify
 
-**Countries.** The server fills in a visitor's country from Cloudflare's `CF-IPCountry` header,
-and only on requests that reached it through a trusted proxy (never with `TRUST_PROXY=false`).
-Clients can send that header too, so the shipped `Caddyfile` removes it; without Cloudflare the
-country stays empty. Behind Cloudflare, delete the two `header_up -CF-IPCountry` lines in
-`Caddyfile`, but only once the firewall lets nobody but Cloudflare reach Caddy: a visitor who
-can connect directly could otherwise claim any country.
+Coolify puts its own proxy (Traefik) in front of every service and owns ports 80 and 443 on the
+host, so Caddy can neither publish them nor obtain a certificate. `compose.coolify.yaml` is the
+same stack as `compose.yaml` with that taken into account: the `caddy` service publishes no host
+ports and serves plain HTTP on port 80 (`CADDY_SITE_ADDRESS=:80`).
+
+1. Create a **Docker Compose** resource from this Git repository and set its Compose file to
+   `/compose.coolify.yaml`.
+2. Set the environment variables `DOMAIN` (the public hostname, without `https://`),
+   `POSTGRES_PASSWORD` and `CLICKHOUSE_PASSWORD` (`openssl rand -hex 32` each). `DOMAIN` is still
+   required: the server derives `WEB_ORIGIN=https://DOMAIN` from it and checks the `Origin` of
+   dashboard requests against it. Every other variable in `.env.example` is optional.
+3. Give the `caddy` service the domain `https://<DOMAIN>:80` (port 80 is the container port
+   Coolify routes to) and no domain to any other service.
+4. Set `CADDY_TRUSTED_PROXIES` to the subnet of the Docker network Coolify's proxy shares with
+   the stack (`docker network inspect <network>`). Without it every visitor appears as the proxy
+   and they all share one per-IP limit. `TRUST_PROXY` stays `1`.
+5. Make sure the proxy passes `/stream/*` through unbuffered and uncompressed (server-sent
+   events). Traefik does by default; do not attach a buffering or gzip middleware to the stack.
+
+If Cloudflare is in front of Coolify as well, configure Coolify's proxy to trust Cloudflare's
+ranges for forwarded headers, or Caddy receives Cloudflare's edge address as the visitor.
+
+### Other proxies that terminate TLS
+
+Behind your own Traefik, nginx or load balancer, keep `compose.yaml` and set
+`CADDY_SITE_ADDRESS=:80` in `.env`, so Caddy serves plain HTTP and requests no certificate. Route
+the outer proxy to Caddy's port 80 and set `CADDY_TRUSTED_PROXIES` to the proxy's address or
+subnet. `compose.yaml` still publishes ports 80 and 443 on the host, so firewall them from the
+internet, or use `compose.coolify.yaml`, which publishes none, when the proxy can reach the
+`caddy` container over a Docker network. `DOMAIN` stays the public hostname, and the outer proxy
+must pass `/stream/*` through unbuffered.
+
+### Countries
+
+The server can fill in a visitor's country from Cloudflare's `CF-IPCountry` header. This is off
+by default (`TRUST_CF_COUNTRY=false`): the header is ignored and the country stays empty, because
+without Cloudflare in front any client can send that header itself.
+
+Behind Cloudflare, set `TRUST_CF_COUNTRY=true`, but only once a firewall lets nothing but
+[Cloudflare's ranges](https://www.cloudflare.com/ips/) reach Caddy (on Coolify: reach Coolify's
+proxy). Caddy passes the header on as it arrives, so a visitor who can connect directly could
+otherwise claim any country. Even when on, the server reads the header only on requests that
+reached it through a trusted proxy, never with `TRUST_PROXY=false`.
 
 The server's first start after an upgrade can take a while when a ClickHouse migration rewrites
 a lot of data. Compose gives it three minutes (`start_period: 180s`) before failed health checks
@@ -211,11 +250,11 @@ for the current password and signs out their other sessions.
 
 ## Environment variables
 
-### Stack (`.env` next to `compose.yaml`)
+### Stack (`.env` next to `compose.yaml`, or environment variables in Coolify)
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `DOMAIN` | yes | | Public hostname. Caddy's certificate, `WEB_ORIGIN=https://DOMAIN` for the server. |
+| `DOMAIN` | yes | | Public hostname, without `https://`. Caddy's certificate (`compose.yaml`), `WEB_ORIGIN=https://DOMAIN` for the server. |
 | `POSTGRES_PASSWORD` | yes | | Postgres password (`openssl rand -hex 32`). |
 | `CLICKHOUSE_PASSWORD` | yes | | ClickHouse password (`openssl rand -hex 32`). |
 | `SIGNUP_MODE` | | `first-user` | `first-user`, `open` or `closed`. |
@@ -231,6 +270,8 @@ for the current password and signs out their other sessions.
 | `ROLLUP_RETENTION_DAYS` | | `0` (forever) | Days aggregate totals are kept; `0` or at least `RETENTION_DAYS`. |
 | `TRUST_PROXY` | | `1` | Proxies in front of the server whose `X-Forwarded-For` it believes. `1` is Caddy; see [Behind another proxy](#behind-another-proxy). |
 | `CADDY_TRUSTED_PROXIES` | | empty (none) | Proxies in front of Caddy whose `X-Forwarded-For` it believes, space-separated addresses or CIDRs. |
+| `TRUST_CF_COUNTRY` | | `false` | `true` reads the visitor's country from Cloudflare's `CF-IPCountry`. Only with the origin firewalled to Cloudflare; see [Countries](#countries). |
+| `CADDY_SITE_ADDRESS` | | `DOMAIN` (`compose.yaml`), `:80` (`compose.coolify.yaml`) | What Caddy serves. `:80` is plain HTTP behind a proxy that terminates TLS. |
 | `COOKIE_SECURE` | | `true` | `false` only for a plain-HTTP install; the shipped stack serves HTTPS, so leave it. |
 | `BACKGROUND_JOBS` | | `true` | `false` turns off background AI element classification. |
 
@@ -251,7 +292,8 @@ Compose sets these for you; they matter when running the server another way. Wit
 | `DATABASE_URL` | local dev database | Postgres URL. Required in prod, with a real password. |
 | `WEB_ORIGIN` | `http://localhost:7002` (dev only) | Dashboard origin (CSRF check). Required in prod, not localhost. |
 | `COOKIE_SECURE` | `true` in prod, `false` otherwise | Secure session cookie. `false` in prod is allowed for plain-HTTP LANs and logged as a warning; with an `http://` `WEB_ORIGIN` it is required. |
-| `TRUST_PROXY` | `false` | Client IP source: `false` (socket), a hop count, or proxy IPs/CIDRs. `true` is rejected. Compose sets `1`. `CF-IPCountry` is read only on requests forwarded by a trusted proxy. |
+| `TRUST_PROXY` | `false` | Client IP source: `false` (socket), a hop count, or proxy IPs/CIDRs. `true` is rejected. Compose sets `1`. |
+| `TRUST_CF_COUNTRY` | `false` | `true` reads the visitor's country from `CF-IPCountry`, and only on requests forwarded by a trusted proxy (`TRUST_PROXY`). See [Countries](#countries). |
 | `SIGNUP_MODE` | `first-user` in prod, `open` otherwise | See [First user](#first-user). |
 | `MAX_PROJECTS_PER_WORKSPACE` | `20` | Project limit per workspace. |
 | `SDK_BUNDLE_PATH` | resolved from the workspace | SDK file served at `/sdk/clicklore.js` (the image sets it). |

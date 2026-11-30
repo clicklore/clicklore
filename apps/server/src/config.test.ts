@@ -27,6 +27,18 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...base, BACKGROUND_JOBS: 'sometimes' })).toThrow(ConfigError);
   });
 
+  it('ignores CF-IPCountry unless TRUST_CF_COUNTRY turns it on', () => {
+    expect(loadConfig(base).trustCfCountry).toBe(false);
+    expect(loadConfig({ ...base, TRUST_CF_COUNTRY: '' }).trustCfCountry).toBe(false);
+    expect(loadConfig({ ...base, TRUST_CF_COUNTRY: 'false' }).trustCfCountry).toBe(false);
+    expect(loadConfig({ ...base, TRUST_CF_COUNTRY: '0' }).trustCfCountry).toBe(false);
+    expect(loadConfig({ ...base, TRUST_CF_COUNTRY: 'true' }).trustCfCountry).toBe(true);
+    expect(loadConfig({ ...base, TRUST_CF_COUNTRY: '1' }).trustCfCountry).toBe(true);
+    // on its own it does not make the server trust a proxy
+    expect(loadConfig({ ...base, TRUST_CF_COUNTRY: 'true' }).trustProxy).toBe(false);
+    expect(() => loadConfig({ ...base, TRUST_CF_COUNTRY: 'yes' })).toThrow(ConfigError);
+  });
+
   it('keeps the development defaults outside production', () => {
     // an explicit key keeps the dev key-file lookup out of the test
     const config = loadConfig({ FIREWORKS_API_KEY: 'test-key' });
@@ -35,6 +47,7 @@ describe('loadConfig', () => {
     expect(config.webOrigin).toBe('http://localhost:7002');
     expect(config.clickhouse.password).toBe('clicklore');
     expect(config.signupMode).toBe('open');
+    expect(config.trustCfCountry).toBe(false);
     expect(config.warnings).toEqual([]);
   });
 });

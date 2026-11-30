@@ -151,7 +151,8 @@ can drop repeats. Failed sends retry with backoff from a `localStorage` store sh
 2. Decompress (`z=1`), size-limit, parse, validate/normalise into ClickHouse rows (hand-written,
    allocation-light; bad events are dropped individually, malformed batches rejected with 400).
 3. Clock skew correction: `serverNow - batch.at` applied to event timestamps.
-4. Enrich: browser/os/device from User-Agent (small built-in parser), country from `cf-ipcountry`.
+4. Enrich: browser/os/device from User-Agent (small built-in parser), country from `cf-ipcountry`
+   (only with `TRUST_CF_COUNTRY=true`, on requests forwarded by a trusted proxy).
 5. **Group commit**: rows go into a shared buffer flushed to ClickHouse every 200ms or 5k rows; each
    request awaits the flush that contains its rows, so a 204 means the data is stored. Insert failure → 503 → SDK retries.
    Inserts carry a server-side `max_execution_time`, so a timed-out insert is not left committing.
@@ -215,7 +216,8 @@ built-in or placeholder `CLICKHOUSE_PASSWORD` or Postgres password in `DATABASE_
 localhost `WEB_ORIGIN`, or a plain-http `WEB_ORIGIN` while cookies are Secure (`COOKIE_SECURE=false`
 is accepted with a warning). `compose.yaml` runs the single-machine stack: Caddy (`Caddyfile`,
 automatic HTTPS), the server and dashboard built from `docker/server.Dockerfile` and
-`docker/web.Dockerfile`, ClickHouse and Postgres. Caddy sends `/api`, `/v1` and `/sdk` straight to
+`docker/web.Dockerfile`, ClickHouse and Postgres (`compose.coolify.yaml` is the same stack behind Coolify's proxy, with
+Caddy on plain HTTP). Caddy sends `/api`, `/v1` and `/sdk` straight to
 the server (one proxy hop, `TRUST_PROXY=1`) and `/stream` to it unbuffered; everything else goes to
 the dashboard. See [self-hosting.md](self-hosting.md).
 

@@ -31,6 +31,7 @@
 docs
 **/screenshots
 compose.yaml
+compose.coolify.yaml
 Caddyfile
 docker
 **/.DS_Store

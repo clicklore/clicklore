@@ -1,0 +1,181 @@
+# Clicklore on Coolify (or behind any proxy that terminates TLS and routes to a container):
+# the same stack as compose.yaml, except that Caddy serves plain HTTP on port 80, publishes no
+# host ports and requests no certificate. Coolify's proxy (Traefik) owns 80/443 and TLS.
+#
+#   Coolify proxy (TLS) → caddy:80 → server + web → ClickHouse + Postgres
+#
+# Setup in Coolify:
+#   1. New resource → Docker Compose from this Git repository, Compose file
+#      `/compose.coolify.yaml`.
+#   2. Environment variables: DOMAIN (the public hostname, without https://), POSTGRES_PASSWORD
+#      and CLICKHOUSE_PASSWORD (`openssl rand -hex 32` each). The rest of .env.example is optional.
+#   3. Domain: on the `caddy` service only, `https://<DOMAIN>:80` (port 80 is the container
+#      port Coolify routes to). Give no domain to the other services.
+#   4. Set CADDY_TRUSTED_PROXIES to the subnet of the Docker network Coolify's proxy shares with
+#      this stack (`docker network inspect <network>`, e.g. 10.0.1.0/24). Without it every
+#      visitor appears as the proxy and they all share one per-IP rate limit.
+#   5. /stream/* carries server-sent events and must not be buffered or compressed by the proxy.
+#      Traefik streams by default; do not add a buffering middleware or gzip to this route.
+#   6. The server's first start after an upgrade can take minutes (migrations): the health check
+#      below allows 180 s; do not set a shorter one in Coolify.
+#
+# TRUST_PROXY stays 1 (the server only ever sees Caddy). Details: "Behind another proxy" in
+# docs/self-hosting.md.
+
+x-logging: &logging
+  # Docker keeps container logs forever by default; cap them on every service.
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    # No host ports: Coolify's proxy reaches Caddy on the Docker network.
+    expose:
+      - "80"
+    environment:
+      # Plain HTTP on port 80; Coolify's proxy terminates TLS for DOMAIN.
+      CADDY_SITE_ADDRESS: ":80"
+      # Coolify's proxy as Caddy sees it (the Docker network's subnet), so Caddy takes the visitor's
+      # IP from its X-Forwarded-For. Empty trusts none: every visitor then has the proxy's IP.
+      CADDY_TRUSTED_PROXIES: ${CADDY_TRUSTED_PROXIES:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      server:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+  server:
+    build:
+      context: .
+      dockerfile: docker/server.Dockerfile
+    image: clicklore-server:local
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 7001
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # The public origin browsers use (Coolify serves it over HTTPS).
+      WEB_ORIGIN: https://${DOMAIN:?set DOMAIN (the public hostname of this install, without https://)}
+      # Proxies between browsers and the server whose X-Forwarded-For it believes. 1 = Caddy, which
+      # is right here: Caddy passes on one client IP however many proxies are in front of it.
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      # Take the visitor's country from Cloudflare's CF-IPCountry. true only when Cloudflare is in
+      # front of Coolify and nothing but Cloudflare can reach Coolify's proxy.
+      TRUST_CF_COUNTRY: ${TRUST_CF_COUNTRY:-false}
+      # optional; empty means the server's default
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      BACKGROUND_JOBS: ${BACKGROUND_JOBS:-}
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: clicklore
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD (openssl rand -hex 32)}
+      CLICKHOUSE_DB: clicklore
+      DATABASE_URL: postgresql://clicklore:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (openssl rand -hex 32)}@postgres:5432/clicklore
+      SIGNUP_MODE: ${SIGNUP_MODE:-first-user}
+      MAX_PROJECTS_PER_WORKSPACE: ${MAX_PROJECTS_PER_WORKSPACE:-20}
+      FIREWORKS_API_KEY: ${FIREWORKS_API_KEY:-}
+      FIREWORKS_BASE_URL: ${FIREWORKS_BASE_URL:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_DAILY_TOKEN_LIMIT: ${AI_DAILY_TOKEN_LIMIT:-2000000}
+      AI_WORKSPACE_DAILY_TOKEN_LIMIT: ${AI_WORKSPACE_DAILY_TOKEN_LIMIT:-5000000}
+      AI_INSTANCE_DAILY_TOKEN_LIMIT: ${AI_INSTANCE_DAILY_TOKEN_LIMIT:-20000000}
+      RETENTION_DAYS: ${RETENTION_DAYS:-395}
+      ROLLUP_RETENTION_DAYS: ${ROLLUP_RETENTION_DAYS:-0}
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    # Health check: GET /healthz, defined in the image. The server migrates before it listens, and
+    # a ClickHouse migration over a lot of data can take minutes: failures do not count for this
+    # long, so the first start after an upgrade is not reported unhealthy (which would also keep
+    # web and caddy from starting).
+    healthcheck:
+      start_period: 180s
+    logging: *logging
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+    image: clicklore-web:local
+    restart: unless-stopped
+    environment:
+      PORT: 7002
+      CLICKLORE_API_URL: http://server:7001
+      CLICKLORE_PUBLIC_URL: ${CLICKLORE_PUBLIC_URL:-}
+    depends_on:
+      server:
+        condition: service_healthy
+    # health check: GET /healthz, defined in the image
+    logging: *logging
+
+  clickhouse:
+    # pinned patch release; upgrade deliberately (and read the ClickHouse changelog first)
+    image: clickhouse/clickhouse-server:26.3.67.30
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: clicklore
+      CLICKHOUSE_USER: clicklore
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD (openssl rand -hex 32)}
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      # Server settings kept in the repo (console log level, system-log TTLs, low-memory
+      # profile for a small VPS). File names follow scripts/clickhouse/; keep this list in sync.
+      - ./scripts/clickhouse/config.d/logger.xml:/etc/clickhouse-server/config.d/logger.xml:ro
+      - ./scripts/clickhouse/config.d/system-logs.xml:/etc/clickhouse-server/config.d/system-logs.xml:ro
+      - ./scripts/clickhouse/config.d/low-resources.xml:/etc/clickhouse-server/config.d/low-resources.xml:ro
+      - ./scripts/clickhouse/users.d/low-resources.xml:/etc/clickhouse-server/users.d/low-resources.xml:ro
+    healthcheck:
+      # Against the container's own address, not localhost: on first start the image runs a
+      # temporary init server on localhost only, which must not count as ready.
+      test:
+        - CMD-SHELL
+        - clickhouse-client --host "$$(hostname -i | cut -d' ' -f1)" --user clicklore --password "$$CLICKHOUSE_PASSWORD" --query "SELECT 1"
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    logging: *logging
+
+  postgres:
+    image: postgres:18.7-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: clicklore
+      POSTGRES_USER: clicklore
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (openssl rand -hex 32)}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      # TCP, not the socket: the first-run init server listens on the socket only
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "clicklore", "-d", "clicklore"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    logging: *logging
+
+volumes:
+  caddy-data:
+  caddy-config:
+  clickhouse-data:
+  postgres-data:

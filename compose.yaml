@@ -3,8 +3,8 @@
 #   docker compose up -d --build
 # Only Caddy publishes ports. The databases, the server and the dashboard are reachable on the
 # compose network only, which TRUST_PROXY=1 relies on (no client can reach the server directly
-# and claim an IP). Behind Cloudflare, Coolify or another outer proxy, see "Behind another proxy"
-# in docs/self-hosting.md.
+# and claim an IP). Behind Cloudflare or another outer proxy, see "Behind another proxy" in
+# docs/self-hosting.md. On Coolify, deploy compose.coolify.yaml instead of this file.
 
 name: clicklore
 
@@ -24,7 +24,9 @@ services:
       - "443:443"
       - "443:443/udp"
     environment:
-      DOMAIN: ${DOMAIN:?set DOMAIN in .env (the public hostname of this install)}
+      # What Caddy serves: DOMAIN over HTTPS with an automatic certificate. Set CADDY_SITE_ADDRESS
+      # (e.g. :80) only when an outer proxy terminates TLS; see the Caddyfile.
+      CADDY_SITE_ADDRESS: ${CADDY_SITE_ADDRESS:-${DOMAIN:?set DOMAIN in .env (the public hostname of this install)}}
       # proxies in front of Caddy whose X-Forwarded-For it believes; empty trusts none
       CADDY_TRUSTED_PROXIES: ${CADDY_TRUSTED_PROXIES:-}
     volumes:
@@ -59,6 +61,9 @@ services:
       # is right for this stack even behind Cloudflare or Coolify (Caddy passes on one client IP).
       # Change it only if you replace Caddy or route to the server another way.
       TRUST_PROXY: ${TRUST_PROXY:-1}
+      # Take the visitor's country from Cloudflare's CF-IPCountry. true only when nothing but
+      # Cloudflare can reach Caddy; Caddy passes the header on as it arrives.
+      TRUST_CF_COUNTRY: ${TRUST_CF_COUNTRY:-false}
       # optional; empty means the server's default
       COOKIE_SECURE: ${COOKIE_SECURE:-}
       BACKGROUND_JOBS: ${BACKGROUND_JOBS:-}

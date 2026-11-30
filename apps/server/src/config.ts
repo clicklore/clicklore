@@ -43,6 +43,12 @@ export interface Config {
    * would let any client spoof its IP and bypass per-IP rate limits.
    */
   trustProxy: false | number | string[];
+  /**
+   * Take the visitor's country from Cloudflare's `CF-IPCountry` header (`TRUST_CF_COUNTRY`), on
+   * requests forwarded by a trusted proxy only. Off by default: the header is whatever the
+   * client sent unless Cloudflare is the only way in.
+   */
+  trustCfCountry: boolean;
   /** Explicit path to the browser SDK IIFE bundle; resolved from the workspace when unset. */
   sdkBundlePath: string | undefined;
   /**
@@ -98,6 +104,7 @@ export function loadConfig(env: Env = process.env): Config {
     // Secure by default in production; plain-HTTP installs opt out explicitly (see below).
     cookieSecure: bool(env, 'COOKIE_SECURE', production),
     trustProxy: trustProxy(env, 'TRUST_PROXY'),
+    trustCfCountry: bool(env, 'TRUST_CF_COUNTRY', false),
     sdkBundlePath: env.SDK_BUNDLE_PATH || undefined,
     backgroundJobs: bool(env, 'BACKGROUND_JOBS', true),
     // Development keeps open signup (tests and e2e create accounts freely).

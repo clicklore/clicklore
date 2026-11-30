@@ -150,6 +150,7 @@ export async function buildApp(
       service: new IngestService(writer, (batch) => live.publish(batch)),
       limiters: options.ingestLimiters,
       isWatched: (projectId) => live.subscribers(projectId) > 0,
+      trustCfCountry: config.trustCfCountry,
     }),
   );
   await app.register(async (scope) => sdkRoutes(scope, { bundlePath: config.sdkBundlePath }));

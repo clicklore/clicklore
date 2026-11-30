@@ -31,6 +31,11 @@ export interface IngestDeps {
   recentBatches?: RecentBatches;
   /** Whether anyone is watching the project live (tells the SDK to flush faster). */
   isWatched?: (projectId: number) => boolean;
+  /**
+   * Read the country from `cf-ipcountry` (`TRUST_CF_COUNTRY`), and then only on requests
+   * forwarded by a trusted proxy. Off by default: the country stays empty.
+   */
+  trustCfCountry?: boolean;
 }
 
 interface IngestQuery {
@@ -53,6 +58,7 @@ export function defaultIngestLimiters(): IngestLimiters {
 export async function ingestRoutes(app: FastifyInstance, deps: IngestDeps): Promise<void> {
   const limits = { ...defaultIngestLimiters(), ...deps.limiters };
   const recentBatches = deps.recentBatches ?? new RecentBatches();
+  const trustCfCountry = deps.trustCfCountry === true;
   // With Postgres down every uncached key fails: log the first failure, then a count per 30 s.
   const lookupErrors = new RepeatThrottle((_key, repeats, windowMs) =>
     app.log.error(
@@ -121,9 +127,10 @@ export async function ingestRoutes(app: FastifyInstance, deps: IngestDeps): Prom
             browser: ua.browser,
             os: ua.os,
             device: ua.device,
-            country: viaTrustedProxy(request)
-              ? countryFromHeader(request.headers['cf-ipcountry'])
-              : '',
+            country:
+              trustCfCountry && viaTrustedProxy(request)
+                ? countryFromHeader(request.headers['cf-ipcountry'])
+                : '',
             now: Date.now(),
           },
         );
@@ -186,7 +193,9 @@ function toHttpError(error: unknown, reply: FastifyReply): unknown {
  * proxy-set headers such as `cf-ipcountry` mean anything: with `TRUST_PROXY=false`, or from a
  * peer outside the trusted addresses, the client wrote them itself. `request.ips` is only set
  * with a trust setting, and holds more than the socket address only when a trusted peer
- * forwarded the request. The proxy in front must set or strip `cf-ipcountry` (see the Caddyfile).
+ * forwarded the request. Even then `cf-ipcountry` is read only with `TRUST_CF_COUNTRY=true`: the
+ * shipped Caddyfile passes the header on as it arrived, so it is Cloudflare's only when nothing
+ * but Cloudflare can reach the proxy.
  */
 function viaTrustedProxy(request: FastifyRequest): boolean {
   return (request.ips?.length ?? 0) > 1;

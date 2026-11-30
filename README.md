@@ -42,7 +42,8 @@ cp .env.example .env      # set DOMAIN and two generated passwords
 docker compose up -d --build
 ```
 
-Then open `https://<DOMAIN>`; the first account you create becomes the owner and signup closes.
+On Coolify, deploy `compose.coolify.yaml` instead (see the self-hosting guide). Then open
+`https://<DOMAIN>`; the first account you create becomes the owner and signup closes.
 Invite teammates from Settings → Team (one-time links you share yourself; there is no email
 sending), and use the admin CLI (`docker compose exec server node dist/cli.js --help`) to create
 accounts or reset a forgotten password.
