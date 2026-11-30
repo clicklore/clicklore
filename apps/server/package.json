@@ -10,7 +10,7 @@
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --exclude \"**/*.int.test.ts\"",
-    "test:int": "vitest run int.test",
+    "test:int": "vitest run --no-file-parallelism int.test",
     "db:generate": "drizzle-kit generate",
     "migrate": "tsx src/migrate.ts",
     "seed": "tsx src/seed.ts",

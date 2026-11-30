@@ -47,7 +47,7 @@ describe.skipIf(!reachable)('retention (integration)', () => {
     // leave the tables as the configured server would
     await migrate(config.retention.rawDays, config.retention.rollupDays);
     await closeServices(services);
-  });
+  }, 30_000);
 
   it('partitions every retained table by month and drops only whole parts', async () => {
     await migrate(3650, 0);
@@ -56,7 +56,7 @@ describe.skipIf(!reachable)('retention (integration)', () => {
       expect(t.engine_full, name).toContain('ttl_only_drop_parts = 1');
       expect(t.engine_full, name).toContain('materialize_ttl_recalculate_only = 1');
     }
-  });
+  }, 30_000);
 
   it('applies the configured days and changes them when the config changes', async () => {
     await migrate(3650, 0);
@@ -92,11 +92,11 @@ describe.skipIf(!reachable)('retention (integration)', () => {
     // 0 removes the TTL
     await migrate(0, 0);
     expect(Object.values(await ttls())).toEqual(RETENTION_TABLES.map(() => 0));
-  });
+  }, 30_000);
 
   it('leaves TTLs alone when no retention is given (tests, seed)', async () => {
     await migrate(4500, 0);
     await runMigrations(services.pg, services.ch);
     expect((await ttls()).events).toBe(4500);
-  });
+  }, 30_000);
 });
