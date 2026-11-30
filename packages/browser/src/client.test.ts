@@ -1,3 +1,7 @@
+/// <reference types="node" />
+
+import process from 'node:process';
+import { setImmediate } from 'node:timers/promises';
 import { type Batch, type ElementDef, LIMITS, type WireEvent } from '@clicklore/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from './client';
@@ -186,6 +190,37 @@ describe('consent and opt-out', () => {
     h.client.start();
     h.client.flush('normal');
     expect(h.sent).toEqual([]);
+  });
+
+  it('opts out on the matching localStorage event and removes the listener on stop', () => {
+    document.body.innerHTML = '<button>Save</button>';
+    const h = setup({ storagePrefix: 'custom' });
+    h.client.start();
+    const fetch = window.fetch;
+    const storageEvent = (key: string, storageArea = localStorage) =>
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'out', storageArea }));
+
+    storageEvent('cl_c');
+    storageEvent('custom_c', sessionStorage);
+    expect(window.fetch).toBe(fetch);
+    click(q('button'));
+    localStorage.setItem('custom_c', 'out');
+    storageEvent('custom_c');
+    expect(window.fetch).toBe(originalFetch);
+    expect(h.client.currentSessionId).toBeNull();
+    click(q('button'));
+    h.client.track('after opt-out');
+    h.client.flush('normal');
+    window.dispatchEvent(new Event('pagehide'));
+    vi.runAllTimers();
+    expect(h.events()).toEqual([]);
+    expect(storedKeys()).toEqual(['custom_c']);
+
+    h.client.optIn();
+    h.client.stop();
+    const id = h.client.anonymousId;
+    storageEvent('custom_c');
+    expect(h.client.anonymousId).toBe(id);
   });
 
   it('ignores corrupt storage instead of failing to start', () => {
@@ -459,7 +494,10 @@ describe('host isolation', () => {
     const fetch = vi
       .fn<typeof window.fetch>()
       .mockReturnValueOnce(resolved)
-      .mockRejectedValueOnce(error);
+      .mockRejectedValueOnce(error)
+      .mockImplementationOnce(() => {
+        throw error;
+      });
     window.fetch = fetch;
     document.body.innerHTML = '<button>Save</button>';
     const h = setup();
@@ -469,13 +507,36 @@ describe('host isolation', () => {
       throw new Error('SDK failed');
     });
 
-    const first = window.fetch('/save');
-    expect(first).toBe(resolved);
-    await expect(first).resolves.toBe(response);
-    const second = window.fetch('/save');
-    await expect(second).rejects.toBe(error);
-    expect(emit).toHaveBeenCalledTimes(2);
+    await expect(window.fetch('/save')).resolves.toBe(response);
+    await expect(window.fetch('/save')).rejects.toBe(error);
+    await expect(window.fetch('/save')).rejects.toBe(error);
+    expect(emit).toHaveBeenCalledTimes(3);
     emit.mockRestore();
+  });
+
+  it('reports a rejected fetch and leaves unhandled rejection reporting to the host', async () => {
+    const error = new TypeError('network error');
+    window.fetch = vi.fn().mockRejectedValue(error);
+    document.body.innerHTML = '<button>Save</button>';
+    const h = setup();
+    h.client.start();
+    click(q('button'));
+    // Node supplies the promise rejection notification in this happy-dom environment.
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const ignored = window.fetch('/save');
+      await expect(window.fetch('/caught')).rejects.toBe(error);
+      await setImmediate();
+      expect(unhandled).toHaveBeenCalledExactlyOnceWith(error, ignored);
+      h.client.flush('normal');
+      expect(h.of('fa')).toEqual([
+        expect.objectContaining({ st: 0, m: 'GET /save' }),
+        expect.objectContaining({ st: 0, m: 'GET /caught' }),
+      ]);
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
   });
 
   it('passes URL-coercible fetch arguments through to the original implementation', async () => {

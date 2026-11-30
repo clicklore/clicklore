@@ -355,6 +355,62 @@ describe.skipIf(!reachable)('invites and members, SIGNUP_MODE=open (integration)
     expect((await second.api('GET', `/api/projects/${project.id}`)).statusCode).toBe(404);
   });
 
+  it('re-checks the right to invite where the invite is inserted', async () => {
+    const team = await signupOk(i);
+    const teamWs = await workspaceOf(team);
+    const service = new InviteService(i.services.pg.db);
+    const create = (userId: string) =>
+      service.create({ workspaceId: teamWs, role: 'member', createdBy: userId });
+    const openInvites = async () =>
+      (await team.api('GET', `/api/workspaces/${teamWs}/invites`)).json<InvitesResponse>().invites;
+
+    // A request whose role was read before a demotion or removal reaches the service with a
+    // stale "admin": the service must not take the caller's word for it.
+    const admin = await signupOk(i);
+    expect((await accept(admin, await invite(team, teamWs, { role: 'admin' }))).statusCode).toBe(
+      200,
+    );
+    expect((await create(admin.userId)).token).toMatch(/^[A-Za-z0-9_-]{20,}$/);
+    expect((await setRole(team, teamWs, admin.userId, 'member')).statusCode).toBe(204);
+    await expect(create(admin.userId)).rejects.toMatchObject({ status: 403 });
+    expect((await remove(team, teamWs, admin.userId)).statusCode).toBe(204);
+    await expect(create(admin.userId)).rejects.toMatchObject({ status: 404 });
+    expect(await openInvites()).toHaveLength(0);
+
+    // Racing invites against the demotion: each either commits before it (and is revoked by
+    // it) or is refused after it. None stays open.
+    for (let round = 0; round < 5; round++) {
+      const racer = await signupOk(i);
+      expect((await accept(racer, await invite(team, teamWs, { role: 'admin' }))).statusCode).toBe(
+        200,
+      );
+      const racing = Array.from({ length: 6 }, () =>
+        racer.api('POST', `/api/workspaces/${teamWs}/invites`, { role: 'member' }),
+      );
+      const [demotion, ...created] = await Promise.all([
+        round % 2 === 0
+          ? setRole(team, teamWs, racer.userId, 'member')
+          : remove(team, teamWs, racer.userId),
+        ...racing,
+      ]);
+      expect(demotion.statusCode).toBe(204);
+      for (const res of created) expect([201, 403, 404]).toContain(res.statusCode);
+      expect(await openInvites()).toHaveLength(0);
+      for (const res of created.filter((r) => r.statusCode === 201)) {
+        const token = res.json<CreatedInvite>().url.split('#')[1]!;
+        expect((await accept(await signupOk(i), token)).statusCode).toBe(410);
+      }
+    }
+
+    // the operator (admin CLI) has no membership to check
+    expect(
+      (await service.create({ workspaceId: teamWs, role: 'admin', createdBy: null })).invite.role,
+    ).toBe('admin');
+    await expect(
+      service.create({ workspaceId: randomUUID(), role: 'member', createdBy: null }),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+
   it('changes a password with the current one and signs out other sessions', async () => {
     const user = await signupOk(i);
     const other = account(i, await login(i, user.email, user.password), user.email, user.password);

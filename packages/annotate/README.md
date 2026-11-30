@@ -124,9 +124,8 @@ export default {
 The root also exports `unplugin`, `annotateJsx`, and the `AnnotateOptions` type. Angular templates
 have no annotation transform. Angular apps can name elements explicitly with `data-track`.
 
-The Vite entry point works with `skipLibCheck: false`. The root and webpack entry points expose
-`unplugin` types, which reference optional bundler peers. If those entry points report missing
-bundler declarations, set `skipLibCheck: true` in the config used to check your build configuration.
+The plugin declarations support `skipLibCheck: false` without requiring declarations for other
+bundlers.
 
 ## Capture and privacy
 

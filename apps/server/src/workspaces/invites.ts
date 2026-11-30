@@ -5,6 +5,7 @@ import { hashToken, newSessionToken } from '../auth/tokens';
 import type { Db } from '../db/client';
 import { invites, memberships, users, workspaces } from '../db/schema';
 import { conflict, HttpError, notFound } from '../http/errors';
+import { assertCanInvite } from './rules';
 
 export const INVITE_DEFAULT_DAYS = 7;
 export const INVITE_MAX_DAYS = 30;
@@ -95,7 +96,17 @@ function inviteRole(role: Role): InviteRole {
 export class InviteService {
   constructor(private readonly db: Db) {}
 
-  /** Creates an invite; the token is returned once and only its hash is stored. */
+  /**
+   * Creates an invite; the token is returned once and only its hash is stored.
+   *
+   * `createdBy` is the inviting member, or null for the operator (admin CLI). A member's right to
+   * invite is checked here, in the transaction that inserts the invite and with the workspace
+   * row locked: demoting or removing a member takes the same lock `FOR UPDATE` (see
+   * `WorkspaceService`) and then revokes the invites they created. So either this insert commits
+   * first and that revocation sees it, or the role change commits first and this throws (403
+   * after a demotion, 404 after a removal). A role checked before the transaction could be stale
+   * by the time of the insert, and the invite would outlive the revocation.
+   */
   async create(input: {
     workspaceId: string;
     role: InviteRole;
@@ -108,26 +119,42 @@ export class InviteService {
     if (!Number.isInteger(days) || days < 1 || days > INVITE_MAX_DAYS) {
       throw new HttpError(400, 'bad_request', `Invites expire after 1-${INVITE_MAX_DAYS} days`);
     }
-    const [workspace] = await this.db
-      .select({ id: workspaces.id })
-      .from(workspaces)
-      .where(eq(workspaces.id, input.workspaceId));
-    if (!workspace) throw notFound(`No workspace with the id ${input.workspaceId}`);
-    const [row] = await this.db
-      .insert(invites)
-      .values({
-        workspaceId: input.workspaceId,
-        tokenHash: hashToken(token),
-        role: input.role,
-        email: input.email ? normalizeEmail(input.email) : null,
-        createdBy: input.createdBy,
-        expiresAt: new Date(Date.now() + days * DAY_MS),
-      })
-      .returning();
-    const [creator] = input.createdBy
-      ? await this.db.select({ name: users.name }).from(users).where(eq(users.id, input.createdBy))
-      : [];
-    return { invite: toInvite(row!, creator?.name ?? null), token };
+    const createdBy = input.createdBy;
+    return this.db.transaction(async (tx) => {
+      // A shared lock: invites are created concurrently, membership changes are kept out.
+      const [workspace] = await tx
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(eq(workspaces.id, input.workspaceId))
+        .for('share');
+      if (!workspace) throw notFound(`No workspace with the id ${input.workspaceId}`);
+      let creatorName: string | null = null;
+      if (createdBy !== null) {
+        const [creator] = await tx
+          .select({ role: memberships.role, name: users.name })
+          .from(memberships)
+          .innerJoin(users, eq(users.id, memberships.userId))
+          .where(
+            and(eq(memberships.workspaceId, input.workspaceId), eq(memberships.userId, createdBy)),
+          );
+        // no longer a member: the same answer as for a workspace they cannot see
+        if (!creator) throw notFound('Workspace not found');
+        assertCanInvite(creator.role, input.role);
+        creatorName = creator.name;
+      }
+      const [row] = await tx
+        .insert(invites)
+        .values({
+          workspaceId: input.workspaceId,
+          tokenHash: hashToken(token),
+          role: input.role,
+          email: input.email ? normalizeEmail(input.email) : null,
+          createdBy,
+          expiresAt: new Date(Date.now() + days * DAY_MS),
+        })
+        .returning();
+      return { invite: toInvite(row!, creatorName), token };
+    });
   }
 
   /** Open invites of a workspace (not used, not revoked, not expired), newest first. */

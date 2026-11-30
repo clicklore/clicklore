@@ -1,7 +1,4 @@
-import type { UnpluginInstance } from 'unplugin';
-import type { AnnotateOptions } from './options';
-import { unplugin } from './unplugin';
+import { type AnnotateUnplugin, unplugin } from './unplugin';
 
-export const clickloreAnnotate: UnpluginInstance<AnnotateOptions | undefined, false>['webpack'] =
-  unplugin.webpack;
+export const clickloreAnnotate: AnnotateUnplugin['webpack'] = unplugin.webpack;
 export default clickloreAnnotate;

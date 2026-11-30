@@ -24,7 +24,6 @@ import {
   type ElementRef,
   type EventInput,
   listen,
-  type Module,
   type NavReason,
   type PageHooks,
   type PageInfo,
@@ -38,8 +37,6 @@ import { Sessions } from './session';
 import { createStore, type KeyValueStore, readJson } from './storage';
 import { clean, redactPersonal, truncate } from './text';
 import { createTransport, type Transport } from './transport';
-
-type Consent = 'in' | 'out';
 
 /** Visitor keys not already cleared by sessions or delivery. */
 const VISITOR_KEYS = ['a', 'u', 'g', 'q'];
@@ -80,8 +77,8 @@ function sanitizeProps(
 /** Groups as `group()` stores them; anything else found in storage is ignored. */
 function storedGroups(value: unknown): Record<string, string> | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const entries = Object.entries(value);
-  if (entries.length === 0 || entries.some(([, v]) => typeof v !== 'string')) return undefined;
+  const ids = Object.values(value);
+  if (ids.length === 0 || ids.some((id) => typeof id !== 'string')) return undefined;
   return value as Record<string, string>;
 }
 
@@ -167,19 +164,26 @@ export class Client implements Ctx {
     this.#store.remove('q');
     this.#delivery.start();
     const c = this.config.capture;
-    const modules: Module[] = [];
-    if (c.pages) modules.push(pages({ navigate: (r) => this.#navigate(r) }));
-    if (c.clicks) modules.push(clicks);
-    if (c.impressions) modules.push(impressions);
-    if (c.forms) modules.push(forms);
+    if (c.pages) this.#teardowns.push(pages({ navigate: (r) => this.#navigate(r) })(this));
+    if (c.clicks) this.#teardowns.push(clicks(this));
+    if (c.impressions) this.#teardowns.push(impressions(this));
+    if (c.forms) this.#teardowns.push(forms(this));
     // Governed by `captureInputValues` and per-field `data-cl-capture`, not by `capture.forms`.
-    modules.push(fieldValues);
-    if (c.errors) modules.push(errors);
-    if (c.network) modules.push(network);
-    if (c.slowInteractions) modules.push(slowInteractions);
-    if (c.copy) modules.push(copy);
-    for (const m of modules) this.#teardowns.push(m(this));
+    this.#teardowns.push(fieldValues(this));
+    if (c.errors) this.#teardowns.push(errors(this));
+    if (c.network) this.#teardowns.push(network(this));
+    if (c.slowInteractions) this.#teardowns.push(slowInteractions(this));
+    if (c.copy) this.#teardowns.push(copy(this));
     this.#teardowns.push(
+      listen(window, 'storage', (e) => {
+        if (
+          e.key === `${this.config.storagePrefix}_c` &&
+          e.newValue === 'out' &&
+          e.storageArea === localStorage
+        ) {
+          this.#forgetVisitor();
+        }
+      }),
       listen(document, 'visibilitychange', () => {
         if (document.visibilityState !== 'hidden') return;
         this.#report((h, page) => h.hidden?.(page));
@@ -206,7 +210,6 @@ export class Client implements Ctx {
     } finally {
       this.#halt();
     }
-    this.#halt();
   }
 
   #halt(): void {
@@ -224,7 +227,7 @@ export class Client implements Ctx {
   }
 
   #allowed(): boolean {
-    const consent = this.#store.get('c') as Consent | null;
+    const consent = this.#store.get('c');
     if (consent === 'out') return false;
     if (this.config.requireConsent && consent !== 'in') return false;
     return !(this.config.respectDoNotTrack && doNotTrack());
@@ -238,9 +241,12 @@ export class Client implements Ctx {
   /** Stops capture and forgets the visitor locally: nothing still queued or stored is sent. */
   optOut(): void {
     this.#store.set('c', 'out');
+    this.#forgetVisitor();
+  }
+
+  #forgetVisitor(): void {
     // Halt first: whatever the teardowns emit is dropped, and no page end or final flush runs.
-    this.#halt();
-    this.#teardown();
+    this.stop(false);
     this.#delivery.discard();
     for (const key of VISITOR_KEYS) this.#store.remove(key);
     this.#sessions.clear();

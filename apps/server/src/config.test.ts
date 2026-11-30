@@ -69,6 +69,23 @@ describe('loadConfig in production', () => {
     ).toContain('DATABASE_URL');
   });
 
+  it('refuses a DATABASE_URL password with malformed percent-encoding, without echoing it', () => {
+    for (const password of ['s3cret%zz', '100%', 'a%E0%A4b']) {
+      const message = refusal({
+        ...base,
+        DATABASE_URL: `postgresql://clicklore:${password}@postgres:5432/clicklore`,
+      });
+      expect(message).toContain('DATABASE_URL has a password with malformed percent-encoding');
+      expect(message).not.toContain(password);
+    }
+    // well-formed escapes still decode
+    const encoded = 'postgresql://clicklore:p%40ss%25word9d2e7a4c@postgres:5432/clicklore';
+    expect(loadConfig({ ...base, DATABASE_URL: encoded }).databaseUrl).toBe(encoded);
+    expect(
+      refusal({ ...base, DATABASE_URL: 'postgresql://clicklore:%63licklore@postgres/clicklore' }),
+    ).toContain('built-in default');
+  });
+
   it('refuses a localhost WEB_ORIGIN', () => {
     expect(refusal({ ...base, WEB_ORIGIN: 'http://localhost:7002' })).toContain('WEB_ORIGIN');
     expect(refusal({ ...base, WEB_ORIGIN: 'https://127.0.0.1' })).toContain('WEB_ORIGIN');

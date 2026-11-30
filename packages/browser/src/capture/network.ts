@@ -45,17 +45,25 @@ export const network: Module = (ctx: Ctx) => {
       const click = ctx.recentClick(FAILED_ACTION_WINDOW_MS);
       if (!click || !url) return;
       const method = init?.method ?? source?.method ?? 'GET';
-      void request.then(
-        safe((res: Response) => {
-          if (res.status >= 400) failed(click, method, url, res.status);
-        }),
-        safe((err: unknown) => {
-          // Cancelled by the app (unmount, newer search): not a failure, whatever the error says.
-          const signal = init?.signal ?? source?.signal;
-          if (!signal?.aborted && !(err instanceof DOMException && err.name === 'AbortError')) {
-            failed(click, method, url, 0);
-          }
-        }),
+      // Return this chain so an uncaught rejection is reported on the host's promise.
+      return request.then(
+        (res) => {
+          safe(() => {
+            const status = res.status;
+            if (status >= 400) failed(click, method, url, status);
+          })();
+          return res;
+        },
+        (err: unknown) => {
+          safe(() => {
+            // Cancelled by the app (unmount, newer search): not a failure, even without AbortError.
+            const signal = init?.signal ?? source?.signal;
+            if (!signal?.aborted && !(err instanceof DOMException && err.name === 'AbortError')) {
+              failed(click, method, url, 0);
+            }
+          })();
+          throw err;
+        },
       );
     },
   );
@@ -64,9 +72,13 @@ export const network: Module = (ctx: Ctx) => {
     'fetch',
     (original) =>
       function (this: unknown, ...args) {
-        const request = original.apply(this, args);
-        observeFetch(request, ...args);
-        return request;
+        let request: Promise<Response>;
+        try {
+          request = original.apply(this, args);
+        } catch (err) {
+          request = Promise.reject(err);
+        }
+        return observeFetch(request, ...args) ?? request;
       },
   );
 

@@ -135,6 +135,15 @@ const BUILT_IN_PASSWORDS = new Set(['clicklore', 'password', 'postgres', 'defaul
 const PLACEHOLDER = /change[-_]?me|replace[-_]?me|^<.*>$/i;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0']);
 
+/** The decoded password of a URL, or null when its percent-encoding is malformed (`%zz`, a bare `%`). */
+function urlPassword(value: string): string | null {
+  try {
+    return decodeURIComponent(new URL(value).password);
+  } catch {
+    return null;
+  }
+}
+
 function unsafePassword(value: string): boolean {
   return BUILT_IN_PASSWORDS.has(value.toLowerCase()) || PLACEHOLDER.test(value);
 }
@@ -158,8 +167,13 @@ function checkProduction(env: Env, config: Config): void {
       'DATABASE_URL is not set (postgresql://USER:PASSWORD@HOST:5432/DB, with a generated password)',
     );
   } else {
-    const password = decodeURIComponent(new URL(config.databaseUrl).password);
-    if (unsafePassword(password)) {
+    const password = urlPassword(config.databaseUrl);
+    if (password === null) {
+      problems.push(
+        'DATABASE_URL has a password with malformed percent-encoding: encode special characters ' +
+          '(% as %25, @ as %40), or use letters and digits only (openssl rand -hex 32)',
+      );
+    } else if (unsafePassword(password)) {
       problems.push(
         'DATABASE_URL uses a built-in default or placeholder password; set a real Postgres password',
       );

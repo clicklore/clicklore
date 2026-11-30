@@ -107,6 +107,10 @@ export async function ingestRoutes(app: FastifyInstance, deps: IngestDeps): Prom
       if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
         throw new HttpError(400, 'empty_body', 'Request body is empty');
       }
+      // A project that is already out of tokens is refused before its body is gunzipped, parsed
+      // and normalised; the real cost is still charged below, once the batch has been counted.
+      const bucket = `p:${project.id}`;
+      if (!limits.projectEvents.canTake(bucket)) throw projectRateLimited(reply);
 
       const ua = parseUserAgent(request.headers['user-agent']);
       try {
@@ -117,13 +121,15 @@ export async function ingestRoutes(app: FastifyInstance, deps: IngestDeps): Prom
             browser: ua.browser,
             os: ua.os,
             device: ua.device,
-            country: countryFromHeader(request.headers['cf-ipcountry']),
+            country: viaTrustedProxy(request)
+              ? countryFromHeader(request.headers['cf-ipcountry'])
+              : '',
             now: Date.now(),
           },
         );
         const store = async () => {
-          if (!limits.projectEvents.take(`p:${project.id}`, batchCost(batch))) {
-            throw rateLimited(reply, 'Event rate limit exceeded for this project');
+          if (!limits.projectEvents.take(bucket, batchCost(batch))) {
+            throw projectRateLimited(reply);
           }
           await deps.service.store(batch);
         };
@@ -173,6 +179,21 @@ function toHttpError(error: unknown, reply: FastifyReply): unknown {
     return new HttpError(503, 'storage_unavailable', 'Temporarily unable to store events');
   }
   return error;
+}
+
+/**
+ * Whether the request was forwarded by a proxy the server trusts (`TRUST_PROXY`). Only then do
+ * proxy-set headers such as `cf-ipcountry` mean anything: with `TRUST_PROXY=false`, or from a
+ * peer outside the trusted addresses, the client wrote them itself. `request.ips` is only set
+ * with a trust setting, and holds more than the socket address only when a trusted peer
+ * forwarded the request. The proxy in front must set or strip `cf-ipcountry` (see the Caddyfile).
+ */
+function viaTrustedProxy(request: FastifyRequest): boolean {
+  return (request.ips?.length ?? 0) > 1;
+}
+
+function projectRateLimited(reply: FastifyReply): HttpError {
+  return rateLimited(reply, 'Event rate limit exceeded for this project');
 }
 
 function rateLimited(reply: FastifyReply, message: string, retryAfterSeconds = 1): HttpError {

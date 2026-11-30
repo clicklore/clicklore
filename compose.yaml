@@ -3,7 +3,8 @@
 #   docker compose up -d --build
 # Only Caddy publishes ports. The databases, the server and the dashboard are reachable on the
 # compose network only, which TRUST_PROXY=1 relies on (no client can reach the server directly
-# and claim an IP). See docs/self-hosting.md.
+# and claim an IP). Behind Cloudflare, Coolify or another outer proxy, see "Behind another proxy"
+# in docs/self-hosting.md.
 
 name: clicklore
 
@@ -24,6 +25,8 @@ services:
       - "443:443/udp"
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env (the public hostname of this install)}
+      # proxies in front of Caddy whose X-Forwarded-For it believes; empty trusts none
+      CADDY_TRUSTED_PROXIES: ${CADDY_TRUSTED_PROXIES:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
@@ -52,8 +55,13 @@ services:
       PORT: 7001
       LOG_LEVEL: ${LOG_LEVEL:-info}
       WEB_ORIGIN: https://${DOMAIN:?set DOMAIN in .env}
-      # exactly one proxy (Caddy) sits between browsers and the server
-      TRUST_PROXY: 1
+      # Proxies between browsers and the server whose X-Forwarded-For it believes. 1 = Caddy, which
+      # is right for this stack even behind Cloudflare or Coolify (Caddy passes on one client IP).
+      # Change it only if you replace Caddy or route to the server another way.
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      # optional; empty means the server's default
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      BACKGROUND_JOBS: ${BACKGROUND_JOBS:-}
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_USER: clicklore
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env (openssl rand -hex 32)}
@@ -62,6 +70,8 @@ services:
       SIGNUP_MODE: ${SIGNUP_MODE:-first-user}
       MAX_PROJECTS_PER_WORKSPACE: ${MAX_PROJECTS_PER_WORKSPACE:-20}
       FIREWORKS_API_KEY: ${FIREWORKS_API_KEY:-}
+      FIREWORKS_BASE_URL: ${FIREWORKS_BASE_URL:-}
+      AI_MODEL: ${AI_MODEL:-}
       AI_DAILY_TOKEN_LIMIT: ${AI_DAILY_TOKEN_LIMIT:-2000000}
       AI_WORKSPACE_DAILY_TOKEN_LIMIT: ${AI_WORKSPACE_DAILY_TOKEN_LIMIT:-5000000}
       AI_INSTANCE_DAILY_TOKEN_LIMIT: ${AI_INSTANCE_DAILY_TOKEN_LIMIT:-20000000}
@@ -72,7 +82,12 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
-    # health check: GET /healthz, defined in the image
+    # Health check: GET /healthz, defined in the image. The server migrates before it listens, and
+    # a ClickHouse migration over a lot of data can take minutes: failures do not count for this
+    # long, so the first start after an upgrade is not reported unhealthy (which would also keep
+    # web and caddy from starting).
+    healthcheck:
+      start_period: 180s
     logging: *logging
 
   web:

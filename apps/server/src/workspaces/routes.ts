@@ -90,6 +90,7 @@ export async function workspaceRoutes(app: FastifyInstance, deps: WorkspaceDeps)
     const body = asBody(request.body);
     const role: string =
       body.role === undefined ? 'member' : typeof body.role === 'string' ? body.role : '';
+    // refuses early; `invites.create` checks the role again in the transaction that inserts
     assertCanInvite(workspace.role, role);
     const email = body.email === undefined || body.email === '' ? undefined : emailInput(body);
     const days = body.expiresInDays;

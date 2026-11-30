@@ -63,17 +63,65 @@ apps with the SDK ───►│       ──/stream/* (as /api/*)────�
   reachable on the compose network only. Do not add `ports:` to them.
 - Browser API traffic (`/api`, `/v1` ingest, `/sdk`, the `/stream` event streams) goes from Caddy
   straight to the server, not through Next.js. The server runs with `TRUST_PROXY=1`, so it takes
-  the client IP from the single `X-Forwarded-For` value Caddy sets. Caddy trusts no proxy in front
-  of it and overwrites any `X-Forwarded-For` a client sends, so clients cannot choose their IP.
-  Per-IP limits (login and signup throttling, ingest rate limits) therefore apply per client.
+  the client IP from the single `X-Forwarded-For` value Caddy sets. By default Caddy trusts no
+  proxy in front of it and overwrites any `X-Forwarded-For` a client sends, so clients cannot
+  choose their IP. Per-IP limits (login and signup throttling, ingest rate limits) therefore
+  apply per client. With Cloudflare, Coolify or another proxy in front of Caddy, see
+  [Behind another proxy](#behind-another-proxy).
 - The dashboard's own `/api`, `/v1`, `/sdk` and `/stream` routes still exist (development and
   installs without Caddy use them). They drop client-sent forwarding headers, so through that path
   the server sees the dashboard's IP for every browser and per-IP limits are shared by all users.
   If you replace Caddy with another proxy, route those four paths to the server directly, make it
-  overwrite `X-Forwarded-For`, and set `TRUST_PROXY` to the number of proxies in front of the
-  server (or their addresses).
+  overwrite `X-Forwarded-For` and remove `CF-IPCountry`, and set `TRUST_PROXY` to the number of
+  proxies in front of the server (or their addresses).
 - Install snippets point at `https://<DOMAIN>` (the dashboard origin serves `/sdk/clicklore.js`
   and `/v1/b`). Set `CLICKLORE_PUBLIC_URL` only if browsers should reach Clicklore at another URL.
+
+## Behind another proxy
+
+Two settings decide whose word is taken for a visitor's IP address. Both default to the right
+value for Caddy facing the internet directly, and both live in `.env`:
+
+- `CADDY_TRUSTED_PROXIES`: the proxies in front of **Caddy** whose `X-Forwarded-For` Caddy
+  believes (addresses or CIDRs, space-separated). Empty trusts none.
+- `TRUST_PROXY`: the proxies in front of the **server** whose `X-Forwarded-For` the server
+  believes: a hop count, or a comma-separated list of addresses or CIDRs. The stack sets `1`,
+  meaning Caddy. Caddy always hands the server exactly one address, so this stays `1` however
+  many proxies are in front of Caddy.
+
+Getting them wrong fails in one of two ways: trusting too much lets a client forge its IP and
+dodge the per-IP limits (login and signup throttling, ingest rate limits); trusting too little
+makes every visitor appear as the proxy, so they all share one limit.
+
+| Setup | `CADDY_TRUSTED_PROXIES` | `TRUST_PROXY` | Also |
+|---|---|---|---|
+| Caddy on a VPS, DNS straight to it (default) | empty | `1` | Nothing. |
+| Cloudflare (proxied DNS) → Caddy | [Cloudflare's ranges](https://www.cloudflare.com/ips/) | `1` | Firewall ports 80/443 to Cloudflare's ranges; TLS mode "Full (strict)". |
+| Coolify / Traefik / nginx / a load balancer → Caddy | that proxy's address or Docker subnet | `1` | Caddy serves plain HTTP behind it (below). |
+| Outer proxy → server directly, no Caddy | not used | hops in front of the server, or their addresses | Route `/api`, `/v1`, `/sdk` and `/stream` (as `/api`) yourself; see [Topology](#topology). |
+
+**Coolify and other proxies that terminate TLS.** Coolify puts its own Traefik in front of every
+service and owns ports 80 and 443 on the host, so Caddy can neither publish them nor obtain a
+certificate. In `Caddyfile`, change the site address `{$DOMAIN}` to `http://{$DOMAIN}`; remove
+the `ports:` of the `caddy` service and point Coolify's domain for the stack at `caddy`, port 80;
+set `CADDY_TRUSTED_PROXIES` to the subnet of the Docker network Coolify's proxy shares with the
+stack (`docker network inspect <network>`). `DOMAIN` stays the public hostname, because the
+server derives `WEB_ORIGIN=https://DOMAIN` from it and checks the `Origin` of dashboard requests
+against it. The outer proxy must pass `/stream/*` through unbuffered (server-sent events).
+`TRUST_PROXY` stays `1`. If Cloudflare is in front of Coolify as well, configure Coolify's proxy
+to trust Cloudflare's ranges for forwarded headers, or Caddy receives Cloudflare's edge address
+as the visitor.
+
+**Countries.** The server fills in a visitor's country from Cloudflare's `CF-IPCountry` header,
+and only on requests that reached it through a trusted proxy (never with `TRUST_PROXY=false`).
+Clients can send that header too, so the shipped `Caddyfile` removes it; without Cloudflare the
+country stays empty. Behind Cloudflare, delete the two `header_up -CF-IPCountry` lines in
+`Caddyfile`, but only once the firewall lets nobody but Cloudflare reach Caddy: a visitor who
+can connect directly could otherwise claim any country.
+
+The server's first start after an upgrade can take a while when a ClickHouse migration rewrites
+a lot of data. Compose gives it three minutes (`start_period: 180s`) before failed health checks
+count; on platforms with their own health check (Coolify), allow the same.
 
 ## First user
 
@@ -176,8 +224,15 @@ for the current password and signs out their other sessions.
 | `AI_DAILY_TOKEN_LIMIT` | | `2000000` | AI tokens per project per UTC day. |
 | `AI_WORKSPACE_DAILY_TOKEN_LIMIT` | | `5000000` | AI tokens per workspace per UTC day. |
 | `AI_INSTANCE_DAILY_TOKEN_LIMIT` | | `20000000` | AI tokens for the whole instance per UTC day. |
+| `FIREWORKS_BASE_URL` / `AI_MODEL` | | Fireworks, DeepSeek V4.1 Flash | Provider endpoint and model for AI features. |
 | `CLICKLORE_PUBLIC_URL` | | dashboard origin | Base URL shown in install snippets. |
 | `LOG_LEVEL` | | `info` | Server log level. |
+| `RETENTION_DAYS` | | `395` | Days raw events, sessions and per-person rows are kept; `0` keeps them forever. Applied on every start. Whole months are dropped, so data can stay up to a month longer. |
+| `ROLLUP_RETENTION_DAYS` | | `0` (forever) | Days aggregate totals are kept; `0` or at least `RETENTION_DAYS`. |
+| `TRUST_PROXY` | | `1` | Proxies in front of the server whose `X-Forwarded-For` it believes. `1` is Caddy; see [Behind another proxy](#behind-another-proxy). |
+| `CADDY_TRUSTED_PROXIES` | | empty (none) | Proxies in front of Caddy whose `X-Forwarded-For` it believes, space-separated addresses or CIDRs. |
+| `COOKIE_SECURE` | | `true` | `false` only for a plain-HTTP install; the shipped stack serves HTTPS, so leave it. |
+| `BACKGROUND_JOBS` | | `true` | `false` turns off background AI element classification. |
 
 ### Server (`apps/server`)
 
@@ -196,7 +251,7 @@ Compose sets these for you; they matter when running the server another way. Wit
 | `DATABASE_URL` | local dev database | Postgres URL. Required in prod, with a real password. |
 | `WEB_ORIGIN` | `http://localhost:7002` (dev only) | Dashboard origin (CSRF check). Required in prod, not localhost. |
 | `COOKIE_SECURE` | `true` in prod, `false` otherwise | Secure session cookie. `false` in prod is allowed for plain-HTTP LANs and logged as a warning; with an `http://` `WEB_ORIGIN` it is required. |
-| `TRUST_PROXY` | `false` | Client IP source: `false` (socket), a hop count, or proxy IPs/CIDRs. `true` is rejected. |
+| `TRUST_PROXY` | `false` | Client IP source: `false` (socket), a hop count, or proxy IPs/CIDRs. `true` is rejected. Compose sets `1`. `CF-IPCountry` is read only on requests forwarded by a trusted proxy. |
 | `SIGNUP_MODE` | `first-user` in prod, `open` otherwise | See [First user](#first-user). |
 | `MAX_PROJECTS_PER_WORKSPACE` | `20` | Project limit per workspace. |
 | `SDK_BUNDLE_PATH` | resolved from the workspace | SDK file served at `/sdk/clicklore.js` (the image sets it). |

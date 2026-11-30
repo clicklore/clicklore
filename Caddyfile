@@ -6,18 +6,53 @@
 #
 # The API paths skip Next.js so Fastify sees the browser as exactly one proxy hop away
 # (TRUST_PROXY=1 on the server): per-IP login throttling and ingest rate limits then apply per
-# client instead of to the whole instance. Caddy trusts no proxy in front of it (no
-# `trusted_proxies`), so it replaces any client-sent X-Forwarded-For/-Proto/-Host instead of
-# appending to them; the explicit header_up below states that for X-Forwarded-For.
+# client instead of to the whole instance. Caddy sends the server one X-Forwarded-For value,
+# {client_ip}, replacing whatever the client sent, and removes CF-IPCountry (the server reads the
+# visitor's country from it, so it must never come from a client).
 #
-# Let's Encrypt needs ports 80 and 443 reachable and DNS for {$DOMAIN} pointing at this host.
-# To get certificate expiry mail, add a global block at the top: { email you@example.com }
+# Directly on a VPS (the default)
+#   Nothing to change. No proxy is trusted (CADDY_TRUSTED_PROXIES is empty), so {client_ip} is
+#   the address that connected to Caddy.
+#   Let's Encrypt needs ports 80 and 443 reachable and DNS for {$DOMAIN} pointing at this host.
+#   To get certificate expiry mail, add `email you@example.com` to the global block below.
+#
+# Behind Cloudflare (proxied DNS record)
+#   1. Set CADDY_TRUSTED_PROXIES in .env to Cloudflare's ranges, space-separated
+#      (https://www.cloudflare.com/ips/). {client_ip} is then the visitor, not Cloudflare's edge.
+#   2. Let only Cloudflare reach ports 80/443 (host firewall); otherwise anyone can still
+#      connect directly, and step 3 would be unsafe.
+#   3. For countries, delete the two `header_up -CF-IPCountry` lines below: Cloudflare sets that
+#      header itself on every request it forwards.
+#   Use Cloudflare's "Full (strict)" TLS mode; Caddy keeps getting its certificate as long as
+#   Cloudflare forwards the HTTP challenge on port 80 (it does by default).
+#
+# Behind Coolify, Traefik, nginx or a load balancer that terminates TLS
+#   1. Set CADDY_TRUSTED_PROXIES to that proxy's address or network as Caddy sees it (for a
+#      proxy on the same Docker host, the Docker network's subnet).
+#   2. Replace the site address `{$DOMAIN}` below with `http://{$DOMAIN}` (or `:80`) so Caddy
+#      serves plain HTTP and requests no certificate, and stop publishing 80/443 from the caddy
+#      service in favour of the outer proxy's routing. DOMAIN stays the public hostname: the
+#      server derives WEB_ORIGIN=https://DOMAIN from it.
+#   3. Keep the CF-IPCountry lines unless Cloudflare is in front of that proxy and the proxy
+#      accepts connections from Cloudflare only.
+#   The outer proxy must not buffer responses on /stream/* (server-sent events).
+#
+# The server keeps TRUST_PROXY=1 in all three setups: it only ever sees Caddy.
+{
+	servers {
+		# Whose X-Forwarded-For Caddy believes when working out {client_ip}. `strict` reads the
+		# header from the right, so a value the client put in front of the real one is ignored.
+		trusted_proxies static {$CADDY_TRUSTED_PROXIES}
+		trusted_proxies_strict
+	}
+}
 
 {$DOMAIN} {
 	@api path /api/* /v1/* /sdk/*
 	handle @api {
 		reverse_proxy server:7001 {
-			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-For {client_ip}
+			header_up -CF-IPCountry
 		}
 	}
 
@@ -26,7 +61,8 @@
 	handle_path /stream/* {
 		rewrite * /api{path}
 		reverse_proxy server:7001 {
-			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-For {client_ip}
+			header_up -CF-IPCountry
 			flush_interval -1
 		}
 	}
