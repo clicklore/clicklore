@@ -1,6 +1,6 @@
 {
   "name": "@clicklore/angular",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "description": "Angular providers for Clicklore.",
   "type": "module",

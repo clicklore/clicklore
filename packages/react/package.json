@@ -1,6 +1,6 @@
 {
   "name": "@clicklore/react",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "description": "React, Next.js and React Router bindings for Clicklore.",
   "type": "module",

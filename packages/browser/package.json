@@ -1,6 +1,6 @@
 {
   "name": "@clicklore/browser",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "description": "Clicklore browser SDK: framework-agnostic capture of clicks, feature usage and friction.",
   "type": "module",
