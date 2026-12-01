@@ -131,7 +131,7 @@ bundlers.
 
 Annotation adds build metadata to markup. The browser SDK performs capture and controls consent,
 `sanitizeUrl`, masking and ignore attributes, and the ingest `host`. Configure CSP for that SDK
-and host. See the [browser SDK setup](https://github.com/Lisovate/clicklore/tree/main/packages/browser#readme).
+and host. See the [browser SDK setup](https://github.com/clicklore/clicklore/tree/main/packages/browser#readme).
 
 ## Format and identity
 

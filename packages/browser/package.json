@@ -9,12 +9,12 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Lisovate/clicklore.git",
+    "url": "git+https://github.com/clicklore/clicklore.git",
     "directory": "packages/browser"
   },
-  "homepage": "https://github.com/Lisovate/clicklore/tree/main/packages/browser#readme",
+  "homepage": "https://github.com/clicklore/clicklore/tree/main/packages/browser#readme",
   "bugs": {
-    "url": "https://github.com/Lisovate/clicklore/issues"
+    "url": "https://github.com/clicklore/clicklore/issues"
   },
   "keywords": [
     "analytics",

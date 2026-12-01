@@ -18,7 +18,7 @@ from this repository; there are no prebuilt images yet.
 ## Five-minute install
 
 ```bash
-git clone https://github.com/Lisovate/clicklore.git
+git clone https://github.com/clicklore/clicklore.git
 cd clicklore
 cp .env.example .env
 # edit .env:

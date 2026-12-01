@@ -118,4 +118,4 @@ Add `requireConsent: true` to the plugin options to wait for consent and call `o
 `optOut()` from your consent UI. Pass `sanitizeUrl` to redact app-specific segments from recorded
 page paths. Point `host` at your self-hosted base URL and allow its origin in CSP `connect-src`.
 The bundled SDK uses your app's normal `script-src` policy. See the
-[browser SDK configuration and privacy controls](https://github.com/Lisovate/clicklore/tree/main/packages/browser#configuration).
+[browser SDK configuration and privacy controls](https://github.com/clicklore/clicklore/tree/main/packages/browser#configuration).

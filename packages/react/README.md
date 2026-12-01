@@ -97,7 +97,7 @@ heuristics. `templateFromParams(pathname, params)` is also available from
 handlers can call.
 
 For component and source annotations in Vite or Next.js, install `@clicklore/annotate` as a dev
-dependency and apply its bundler plugin. See the [annotation setup](https://github.com/Lisovate/clicklore/tree/main/packages/annotate#readme).
+dependency and apply its bundler plugin. See the [annotation setup](https://github.com/clicklore/clicklore/tree/main/packages/annotate#readme).
 
 ## Next.js Pages Router
 
@@ -134,7 +134,7 @@ in a client component.
 
 Set `host` to your self-hosted base URL and include its origin in the app's CSP `connect-src`.
 The SDK is part of your app's JavaScript and uses its `script-src` policy. See the
-[browser SDK configuration and privacy controls](https://github.com/Lisovate/clicklore/tree/main/packages/browser#configuration).
+[browser SDK configuration and privacy controls](https://github.com/clicklore/clicklore/tree/main/packages/browser#configuration).
 
 The root and `/route` entry points work with Node ESM and modern Node's `require(esm)`. The
 `/next` entry point is for Next.js bundling. For Jest, use ESM support or transform these

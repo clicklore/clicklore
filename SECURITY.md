@@ -5,10 +5,10 @@
 Send vulnerability reports privately through GitHub. Include the affected version or commit,
 the component, the impact, and enough detail to reproduce the issue in a test environment.
 Remove credentials and personal data from attachments. Use
-[Report a vulnerability](https://github.com/Lisovate/clicklore/security/advisories/new).
+[Report a vulnerability](https://github.com/clicklore/clicklore/security/advisories/new).
 
 Keep vulnerability details private while maintainers investigate and coordinate disclosure.
-Use [GitHub issues](https://github.com/Lisovate/clicklore/issues) for ordinary bug reports.
+Use [GitHub issues](https://github.com/clicklore/clicklore/issues) for ordinary bug reports.
 
 ## Supported versions
 
