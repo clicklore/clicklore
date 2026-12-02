@@ -1,0 +1,28 @@
+# Clicklore
+
+> Clicklore captures behavior in web apps: feature clicks and impressions, anonymous or identified users, page and form activity, and friction signals including rage/dead clicks, errors after clicks, failed requests, slow interactions and field errors. It supports React, Next.js, Vue, Angular and plain HTML through a browser SDK, with optional build-time component/source annotation and a dashboard backed by ClickHouse and Postgres.
+
+The hosted dashboard is https://app.clicklore.com. Copy the public `cl_…` project key from the project's Settings page; never invent one. Set SDK `host` to that hosted URL or a self-hosted deployment base URL, `https://<DOMAIN>`. The deployment origin serves `/sdk/clicklore.js` and ingest `/v1/b`.
+
+Install `@clicklore/browser` with any framework adapter at the same version; adapters re-export the browser API. Install `@clicklore/annotate` as a dev dependency. Use one SDK per page: npm or a script tag. Input values are opt-in. Consent uses `requireConsent` with `optIn()` / `optOut()`. Element controls include `data-track`, `data-cl-mask`, `data-cl-ignore` and `data-cl-capture`.
+
+The five published npm packages below are MIT licensed. The server and dashboard are AGPL-3.0 licensed. Installing an SDK does not place the application under the AGPL.
+
+## Installation and access
+
+- [Agent installation guide](https://clicklore.com/install.md): Framework and package-manager detection, exact setup examples, identity, privacy, consent, CSP and verification.
+- [Hosted application](https://app.clicklore.com): Projects, Settings with public keys and install snippets, Live view and Overview.
+- [GitHub repository](https://github.com/clicklore/clicklore): Source, root README and license.
+
+## Packages
+
+- [Browser SDK README](https://github.com/clicklore/clicklore/tree/main/packages/browser#readme): Framework-independent initialization, script attributes, queue stub, API and privacy. [@clicklore/browser on npm](https://www.npmjs.com/package/@clicklore/browser).
+- [React README](https://github.com/clicklore/clicklore/tree/main/packages/react#readme): React 18+ provider, Next.js 16+ App Router (`@clicklore/react/next`), Pages Router and React Router 6.4+ (`@clicklore/react/react-router`). [@clicklore/react on npm](https://www.npmjs.com/package/@clicklore/react).
+- [Vue README](https://github.com/clicklore/clicklore/tree/main/packages/vue#readme): Vue 3.3+ plugin, optional Vue Router 4+, user synchronization and Nuxt client setup. [@clicklore/vue on npm](https://www.npmjs.com/package/@clicklore/vue).
+- [Angular README](https://github.com/clicklore/clicklore/tree/main/packages/angular#readme): Angular 19+ functional provider, router and user synchronization; no Angular template annotation. [@clicklore/angular on npm](https://www.npmjs.com/package/@clicklore/angular).
+- [Annotation README](https://github.com/clicklore/clicklore/tree/main/packages/annotate#readme): Next.js `withClicklore`, Vite `clickloreAnnotate`, Vue `clickloreVue` (Vue/compiler 3.4+), other bundlers and stable element signatures. [@clicklore/annotate on npm](https://www.npmjs.com/package/@clicklore/annotate).
+
+## Architecture and deployment
+
+- [Architecture](https://github.com/clicklore/clicklore/blob/main/docs/architecture.md): Capture, identity, privacy, consent, transport, storage and server behavior.
+- [Self-hosting](https://github.com/clicklore/clicklore/blob/main/docs/self-hosting.md): Docker deployment, HTTPS, deployment URLs, configuration, accounts, upgrades and backups.

@@ -40,8 +40,13 @@ function mergeRule(existing: unknown, loader: LoaderItem): unknown {
   };
 }
 
-/** Requires the built package: loader.cjs is emitted alongside this module in dist. */
-export function withClicklore<T extends Record<string, unknown>>(
+/**
+ * Requires the built package: loader.cjs is emitted alongside this module in dist.
+ *
+ * Accepts any object, including a `const nextConfig: NextConfig` (an interface without an index
+ * signature), and returns the same type. The declaration does not import `next`.
+ */
+export function withClicklore<T extends object = Record<string, unknown>>(
   nextConfig: T = {} as T,
   options: AnnotateOptions = {},
 ): T {
@@ -49,13 +54,14 @@ export function withClicklore<T extends Record<string, unknown>>(
     loader: fileURLToPath(new URL('./loader.cjs', import.meta.url)),
     options: toLoaderOptions(options),
   };
-  const turbopack = isRecord(nextConfig.turbopack) ? nextConfig.turbopack : {};
+  const config = nextConfig as Record<string, unknown>;
+  const turbopack = isRecord(config.turbopack) ? config.turbopack : {};
   const rules = isRecord(turbopack.rules) ? turbopack.rules : {};
   const existingWebpack =
-    typeof nextConfig.webpack === 'function' ? (nextConfig.webpack as WebpackHook) : undefined;
+    typeof config.webpack === 'function' ? (config.webpack as WebpackHook) : undefined;
 
   return {
-    ...nextConfig,
+    ...config,
     turbopack: {
       ...turbopack,
       rules: {
@@ -82,5 +88,5 @@ export function withClicklore<T extends Record<string, unknown>>(
       };
       return out;
     },
-  } as T;
+  } as unknown as T;
 }

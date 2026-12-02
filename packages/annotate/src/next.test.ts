@@ -1,3 +1,4 @@
+import type { NextConfig } from 'next';
 import { describe, expect, it, vi } from 'vitest';
 import { withClicklore } from './next';
 
@@ -125,6 +126,19 @@ describe('withClicklore', () => {
       module: {
         rules: [{ enforce: 'pre', use: [{ options: { root: process.cwd() } }] }],
       },
+    });
+  });
+
+  it('accepts a NextConfig-annotated config and returns NextConfig', () => {
+    // `NextConfig` is an interface without an index signature; this must typecheck as written in
+    // a user's next.config.ts, without `satisfies NextConfig`.
+    const nextConfig: NextConfig = { reactStrictMode: true, poweredByHeader: false };
+    const out: NextConfig = withClicklore(nextConfig, { root: '/project' });
+    expect(out.reactStrictMode).toBe(true);
+    expect(out.poweredByHeader).toBe(false);
+    expect(out.turbopack?.rules?.['*.tsx']).toEqual(fresh({ root: '/project' }));
+    expect(runWebpack(out as Record<string, unknown>)).toMatchObject({
+      module: { rules: [{ enforce: 'pre', use: [ours({ root: '/project' })] }] },
     });
   });
 

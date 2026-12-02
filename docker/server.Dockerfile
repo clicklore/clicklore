@@ -13,6 +13,7 @@ WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
+COPY apps/site/package.json apps/site/
 COPY apps/playground/package.json apps/playground/
 COPY packages/protocol/package.json packages/protocol/
 COPY packages/browser/package.json packages/browser/

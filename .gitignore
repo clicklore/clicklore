@@ -19,3 +19,6 @@ playwright-report/
 
 # local design-review captures
 apps/web/screenshots/
+
+# static export of apps/site
+apps/site/out/
