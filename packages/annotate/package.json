@@ -1,6 +1,6 @@
 {
   "name": "@clicklore/annotate",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "MIT",
   "description": "Build-time annotation of JSX/Vue elements with component and source location for Clicklore.",
   "type": "module",
